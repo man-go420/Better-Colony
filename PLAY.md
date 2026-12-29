@@ -38,4 +38,8 @@ After rolling, offer 1–9 units for 1–9 of a different resource. Choose every
 
 ## Guest portraits
 
-Choose a selfie, adjust the crop if needed, then join. The browser crops and posterizes the image locally. Only the 64 by 64 RGB portrait goes to the game server. No AI account or external image service is involved. Portraits are recognizable, accessible to anyone with their unlisted image URL and kept in memory until room expiry or shutdown. Returning seats skip setup. Hosts use their initial.
+Choose a selfie, adjust the crop if needed, then join. The browser crops and posterizes the image locally. Only the 64 by 64 RGB portrait goes to the game server. No AI account or external image service is involved. Portraits are recognizable, accessible to anyone with their unlisted image URL and kept in memory until room expiry or shutdown. Returning seats skip setup. Hosts can preview a portrait before creating a table or skip it to use their initial.
+
+## Live leaderboard
+
+Choose victory points, longest route, current cities or completed player trades. Ties share rank. Each accepted trade counts once for both partners. Bank swaps are excluded. Rankings reset each match.

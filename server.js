@@ -47,6 +47,7 @@ function score(s){
  s.players.forEach((p,i)=>{
  p.route=lengths[i]
  p.bonus=s.rules.route&&best>=4&&p.route===best&&lengths.filter(n=>n===best).length===1?2:0
+ p.cities=s.tiles.filter(t=>t.owner===i&&t.level===2).length
  p.points=p.bonus+s.tiles.reduce((n,t)=>n+(t.owner===i?t.level+Number(!!t.light):0),0)
  })
  s.winner=s.players.findIndex(p=>p.points>=s.rules.goal)
@@ -98,6 +99,7 @@ function action(s,i,{op,rules,id,a,b,version,give=1,want=1,target=-1,drop}){
  }
 
  const receipt=(from,to,a,b,give,want)=>{
+  if(to>=0){s.players[from].deals++;s.players[to].deals++}
   s.trades=[{from,to,a,b,give,want},...(s.trades||[])].slice(0,5)
  }
  if(op==='cancel'){
@@ -213,12 +215,12 @@ function play(d){
  if(op==='create'||op==='join'){
  check(!s.started&&keys.length<6,'Room full or already playing')
  check(typeof name==='string'&&/^[a-zA-Z0-9 _-]{1,18}$/.test(name)&&name.trim()&&!s.players.some(p=>p.name===name),'Use a unique name with letters or numbers')
- const avatar=op==='join'?uid():null
+ const avatar=op==='join'||d.portrait!=null?uid():null
  if(avatar){
   game.art??=new Map()
   game.art.set(avatar,portraitPng(d.portrait))
  }
- key=uid();i=keys.push(key)-1;s.players.push({name,avatar})
+ key=uid();i=keys.push(key)-1;s.players.push({name,avatar,deals:0})
  }else{
  check(i>=0,'Invalid seat')
  if(op==='chat'){

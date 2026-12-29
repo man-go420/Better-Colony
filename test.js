@@ -234,3 +234,36 @@ test('local portrait filter uses no external prompts and returns opaque pixel ar
  assert.notDeepEqual(out,data)
  assert.ok(out.every((v,i)=>i%4!==3||v===255))
 })
+test('rankings tie fairly and keep original player seats',()=>{
+ const html=require('fs').readFileSync('index.html','utf8')
+ const rank=new Function(html.slice(html.indexOf('function ranking'),html.indexOf('function leaderboard'))+';return ranking')()
+ for(const field of ['points','route','cities','deals']){
+ const players=[2,4,1,4].map(value=>({[field]:value}))
+ assert.deepEqual(rank(players,field).map(r=>[r.rank,r.seat]),[[1,1],[1,3],[3,0],[4,2]])
+ assert.equal(players[0][field],2)
+ }
+})
+test('both traders score, bank swaps do not, and totals outlast recent receipts',()=>{
+ const {play,dice}=require('./server')
+ const saved=dice.roll
+ try{
+ dice.roll=()=>3
+ const host=play({op:'create',name:'H'}),room=host.room
+ const guest=play({op:'join',name:'G',room,portrait})
+ let s=play({op:'start',key:host.key,room})
+ function go(op,fields={},key=host.key){s=play({op,room,key,version:s.version,...fields})}
+ go('roll')
+ for(let i=0;i<6;i++){go('offer',{a:i%2,b:1-i%2});go('accept',{},guest.key)}
+ go('bank',{a:0,b:1})
+ assert.deepEqual(s.players.map(p=>p.deals),[6,6])
+ assert.equal(s.trades.length,5)
+ assert.equal(s.players[0].cities,0)
+ go('city',{id:s.tiles.findIndex(t=>t.owner===0)})
+ assert.equal(s.players[0].cities,1)
+ }finally{dice.roll=saved}
+})
+test('host can optionally preview and submit a portrait',()=>{
+ const {play}=require('./server')
+ assert.equal(play({op:'create',name:'Host'}).players[0].avatar,null)
+ assert.match(play({op:'create',name:'Host',portrait}).players[0].avatar,/^[a-f0-9]{40}$/)
+})
