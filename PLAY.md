@@ -35,3 +35,7 @@ Keep the console address private. Use Copy invite after entering your name. Anyo
 ## Trading
 
 After rolling, offer 1–9 units for 1–9 of a different resource. Choose everyone or one recipient. Terms are visible to the table. The first eligible acceptance settles the exchange. Pass removes your eligibility for that offer. Cancel before changing terms. Bank exchanges always use the displayed house rate for one unit.
+
+## Guest portraits
+
+Choose a selfie, adjust the crop if needed, then join. The browser crops and posterizes the image locally. Only the 64 by 64 RGB portrait goes to the game server. No AI account or external image service is involved. Portraits are recognizable, accessible to anyone with their unlisted image URL and kept in memory until room expiry or shutdown. Returning seats skip setup. Hosts use their initial.

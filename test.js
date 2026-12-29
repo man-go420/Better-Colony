@@ -1,5 +1,6 @@
 const test=require('node:test'), assert=require('node:assert/strict')
 const {server,dice,board}=require('./server')
+const portrait=Buffer.alloc(64*64*3,94).toString('base64')
 const normalRoll=dice.roll
 dice.roll=()=>3
 test('six seats, scenes, host locks, hidden hands, stale trades and victory',async t=>{
@@ -8,7 +9,7 @@ test('six seats, scenes, host locks, hidden hands, stale trades and victory',asy
  let room,version
  const keys=[]
  async function go(i,op,fields={},reject=false){
- const res=await fetch('http://127.0.0.1:'+server.address().port+'/game',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({op,name:'P'+i,room,key:keys[i],version,...fields})})
+ const res=await fetch('http://127.0.0.1:'+server.address().port+'/game',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({op,portrait:op==='join'?portrait:undefined,name:'P'+i,room,key:keys[i],version,...fields})})
  let s=await res.json()
  assert.equal(res.ok,!reject,op+' '+s.error)
  if(!reject){room=s.room;version=s.version;keys[i]=s.key}
@@ -69,7 +70,7 @@ test('browser script creates a lobby, switches scenes and renders the first turn
  assert.equal(state().rules.scene,scene)
  assert.match(el('sea').style.background,/worlds.webp/)
  }
- play({room:state().room,op:'join',name:'Guest'})
+ play({room:state().room,op:'join',portrait,name:'Guest'})
  await ctx.act('sync')
  await ctx.act('start')
  await ctx.act('roll')
@@ -83,7 +84,7 @@ test('host secret and targeted multi-unit exchange',()=>{
  try{
  assert.throws(()=>play({op:'create',name:'A'}))
  let a=play({op:'create',name:'A',hostKey:'test-only'}),room=a.room
- let b=play({op:'join',room,name:'B'})
+ let b=play({op:'join',portrait,room,name:'B'})
  let s=play({op:'start',room,key:a.key})
  s=play({op:'roll',room,key:a.key,version:s.version})
  const before=s.players[0].hand.slice()
@@ -118,7 +119,7 @@ test('every two-die total including mandatory seven resolution',()=>{
  let seq=[x,y]
  dice.roll=()=>seq.shift()
  const a=play({op:'create',name:'A'}),room=a.room
- const b=play({op:'join',name:'B',room})
+ const b=play({op:'join',portrait,name:'B',room})
  let s=play({op:'start',room,key:a.key})
  function send(who,op,extra={}){s=play({room,key:who.key,op,version:s.version,...extra})}
  send(a,'roll')
@@ -149,7 +150,7 @@ test('remote seat receives live road, house, city, shared dice and chat without 
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
  const url='http://127.0.0.1:'+server.address().port
  const a=play({op:'create',name:'A'}),room=a.room
- const b=play({op:'join',room,name:'B'})
+ const b=play({op:'join',portrait,room,name:'B'})
  const post=(path,body)=>fetch(url+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
  const res=await post('/live',{room,key:b.key})
  const reader=res.body.pipeThrough(new TextDecoderStream()).getReader()
@@ -201,4 +202,35 @@ test('both animated dice finish with the requested face toward the viewer',()=>{
  })
  }
 })
-
+test('guest portraits required, stripped to pixels and served as PNG',async t=>{
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
+ t.after(()=>server.close())
+ const url='http://127.0.0.1:'+server.address().port
+ const post=async d=>(await fetch(url+'/game',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(d)})).json()
+ const host=await post({op:'create',name:'Host'})
+ const guest={op:'join',room:host.room,name:'Captain'}
+ for(const bad of [undefined,'invalid','!'.repeat(16384)])assert.match((await post({...guest,portrait:bad})).error,/portrait/)
+ const joined=await post({...guest,portrait})
+ assert.equal(joined.players.length,2)
+ assert.ok(!JSON.stringify(joined).includes(portrait))
+ const ref=joined.players[1].avatar
+ const res=await fetch(url+'/portrait/'+ref)
+ assert.equal(res.headers.get('content-type'),'image/png')
+ const bytes=Buffer.from(await res.arrayBuffer())
+ assert.equal(bytes.readUInt32BE(16),64);assert.equal(bytes.readUInt32BE(20),64)
+ const rgb=require('node:zlib').inflateSync(bytes.subarray(41,41+bytes.readUInt32BE(33)))
+ assert.equal(rgb.length,193*64)
+ assert.equal(rgb[1],94)
+ const again=await post({op:'sync',room:host.room,key:joined.key})
+ assert.equal(again.players[1].avatar,ref)
+})
+test('local portrait filter uses no external prompts and returns opaque pixel art',()=>{
+ const html=require('fs').readFileSync('index.html','utf8')
+ assert.doesNotMatch(html,/gemini\.google|chatgpt\.com|copyArt|polishPrompt/)
+ const convert=new Function(html.slice(html.indexOf('function pixelate'),html.indexOf('function setupPortrait'))+';return pixelate')()
+ const data=Uint8ClampedArray.from({length:16384},(_,i)=>i%256)
+ const out=convert(data)
+ assert.equal(out.length,data.length)
+ assert.notDeepEqual(out,data)
+ assert.ok(out.every((v,i)=>i%4!==3||v===255))
+})

@@ -182,6 +182,19 @@ function action(s,i,{op,rules,id,a,b,version,give=1,want=1,target=-1,drop}){
  }
  s.offer=null;s.moves--;score(s)
 }
+// Accept only fixed-size RGB pixels. Never serve an uploaded file or its metadata.
+function portraitPng(data){
+ check(typeof data==='string'&&data.length===16384&&/^[a-zA-Z0-9+/]+$/.test(data),'A 64 x 64 pixel portrait is required')
+ const {deflateSync,crc32}=require('node:zlib')
+ const raw=Buffer.from(data,'base64'),rows=Buffer.alloc(64*193)
+ for(let y=0;y<64;y++)raw.copy(rows,y*193+1,y*192,(y+1)*192)
+ function word(n){const b=Buffer.alloc(4);b.writeUInt32BE(n);return b}
+ function chunk(tag,b){
+  const bytes=Buffer.concat([Buffer.from(tag),b])
+  return Buffer.concat([word(b.length),bytes,word(crc32(bytes))])
+ }
+ return Buffer.concat([Buffer.from('89504e470d0a1a0a','hex'),chunk('IHDR',Buffer.concat([word(64),word(64),Buffer.from([8,2,0,0,0])])),chunk('IDAT',deflateSync(rows)),chunk('IEND',Buffer.alloc(0))])
+}
 function view(s,i,key){
  return {...s,i,key,players:s.players.map((p,j)=>i===j?p:{...p,hand:undefined})}
 }
@@ -200,7 +213,12 @@ function play(d){
  if(op==='create'||op==='join'){
  check(!s.started&&keys.length<6,'Room full or already playing')
  check(typeof name==='string'&&/^[a-zA-Z0-9 _-]{1,18}$/.test(name)&&name.trim()&&!s.players.some(p=>p.name===name),'Use a unique name with letters or numbers')
- key=uid();i=keys.push(key)-1;s.players.push({name})
+ const avatar=op==='join'?uid():null
+ if(avatar){
+  game.art??=new Map()
+  game.art.set(avatar,portraitPng(d.portrait))
+ }
+ key=uid();i=keys.push(key)-1;s.players.push({name,avatar})
  }else{
  check(i>=0,'Invalid seat')
  if(op==='chat'){
@@ -233,6 +251,17 @@ const server=http.createServer(async(req,res)=>{
  res.setHeader('Cache-Control','public,max-age=3600')
  return require('node:fs').createReadStream(__dirname+req.url).on('error',()=>res.end()).pipe(res)
  }
+ if(req.method==='GET'&&/^\/portrait\/[a-f0-9]{40}$/.test(req.url)){
+  for(const g of rooms.values()){
+   const image=g.art?.get(req.url.slice(10))
+   if(image){
+    res.setHeader('Content-Type','image/png')
+    res.setHeader('Cross-Origin-Resource-Policy','same-origin')
+    return res.end(image)
+   }
+  }
+  res.statusCode=404;return res.end()
+ }
  if(req.method==='GET'&&req.url==='/'){
  res.setHeader('Content-Type','text/html;charset=utf-8')
  return res.end(require('node:fs').readFileSync(__dirname+'/index.html'))
@@ -241,7 +270,7 @@ const server=http.createServer(async(req,res)=>{
  try{
  check(req.method==='POST'&&['/game','/live'].includes(req.url)&&req.headers['content-type']==='application/json')
  let body=''
- for await(const part of req){body+=part;check(body.length<4096)}
+ for await(const part of req){body+=part;check(body.length<19000)}
  const d=JSON.parse(body)
  if(req.url==='/live'){
   const game=rooms.get(d.room)
