@@ -3,7 +3,7 @@ const {createGame,view}=require('./catan-engine')
 const html=fs.readFileSync(require.resolve('./index.html'),'utf8')
 function browser(){
  const nodes={};const node=id=>nodes[id]||(nodes[id]={value:'',style:{},textContent:'',innerHTML:'',hidden:false,insertAdjacentHTML(){},getContext(){return{}},focus(){},getBoundingClientRect(){return {width:800,height:600,left:0,top:0}}})
- const context={document:{getElementById:node,querySelector:q=>node(q),body:{classList:{toggle(){}}},activeElement:null},window:{setupCaptain(container,callback){callback('test-pixel-portrait')}},location:{hash:''},localStorage:{getItem(){return null}},matchMedia(){return{matches:true}},setInterval(){},setTimeout(){},clearTimeout(){},requestAnimationFrame(){},addEventListener(){},innerWidth:1000,innerHeight:800,Image:class{},console}
+ const context={performance,document:{querySelectorAll(){return []},getElementById:node,querySelector:q=>node(q),body:{classList:{toggle(){},remove(){},add(){}}},activeElement:null},window:{setupCaptain(container,callback){callback('test-pixel-portrait')}},location:{hash:''},localStorage:{getItem(){return null}},matchMedia(){return{matches:true}},setInterval(){},setTimeout(){},clearTimeout(){},requestAnimationFrame(){},addEventListener(){},innerWidth:1000,innerHeight:800,Image:class{},console}
  vm.createContext(context);vm.runInContext(html.slice(html.indexOf('<script>')+8,html.lastIndexOf('</script>')),context)
  return {context,nodes,render(snapshot,extra=''){context.snapshot=snapshot;vm.runInContext('s=snapshot;'+extra+';render()',context);return nodes.main.innerHTML}}
 }

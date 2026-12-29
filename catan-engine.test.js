@@ -5,6 +5,16 @@ function setup(g){while(g.phase.startsWith('setup')){const l=E.legal(g,g.turn);E
 function rich(g,i=g.turn){for(const k of E.resources){g.bank[k]+=g.players[i].hand[k]-8;g.players[i].hand[k]=8}}
 function roll(g,n){const old=E.dice.roll;let j=0;E.dice.roll=()=>[Math.max(1,n-6),Math.min(6,n-1)][j++%2];try{E.act(g,g.turn,{op:'roll'})}finally{E.dice.roll=old}}
 function conservation(g){for(const k of E.resources)assert.equal(g.bank[k]+g.players.reduce((s,p)=>s+p.hand[k],0),g.paired?24:19)}
+function checkHarbors(g,n){
+ const ports=g.board.ports
+ assert.equal(ports.length,n)
+ assert.equal(new Set(ports.map(p=>p.resource)).size,n)
+ assert.equal(new Set(ports.map(p=>p.edge)).size,n)
+ for(const p of ports){
+  assert.equal(g.board.edges[p.edge].tiles.length,1)
+  assert.deepEqual(p.vertices,g.board.edges[p.edge].vertices)
+ }
+}
 test('standard setup, snake order, second-settlement resources and private views',()=>{
  for(const n of [3,4]){
  const g=game(n),first=g.first,order=[]
@@ -12,7 +22,7 @@ test('standard setup, snake order, second-settlement resources and private views
  const expected=Array.from({length:n},(_,j)=>(first+j)%n);assert.deepEqual(order,[...expected,...expected.slice().reverse()]);assert.equal(g.turn,first);assert.equal(g.phase,'roll')
  for(const p of g.players){assert.equal(p.settlements,2);assert.equal(p.roads,2);assert.equal(p.points,2)}
  conservation(g);const v=E.view(g,0);assert.ok(v.players[0].hand);assert.equal(v.players[1].hand,undefined);assert.equal(v.players[1].devCards,undefined);assert.equal(v.deck,undefined);assert.equal(v.developmentRemaining,25)
- assert.equal(g.board.ports.length,9);assert.equal(g.board.ports.filter(p=>p.resource===null).length,4)
+ checkHarbors(g,n)
  }
  assert.throws(()=>E.createGame(['A','B']),/3 to 6/)
 })
@@ -48,8 +58,8 @@ test('unlimited legal builds, costs, city piece return and road limit',()=>{
 test('bank trades use ports, finite supply, no gifts or matching resources',()=>{
  const g=setup(game()),i=g.turn,j=(i+1)%3;rich(g);rich(g,j);g.phase='action';g.board.ports.forEach(p=>p.vertices.forEach(v=>{if(g.board.vertices[v].owner===i)g.board.vertices[v].owner=null}))
  let before=g.players[i].hand.timber;E.act(g,i,{op:'bank',give:'timber',want:'ore'});assert.equal(g.players[i].hand.timber,before-4)
- const generic=g.board.ports.find(p=>p.resource===null);g.board.vertices[generic.vertices[0]].owner=i;assert.equal(E.view(g,i).rates.timber,3)
- const specific=g.board.ports.find(p=>p.resource==='timber');g.board.vertices[specific.vertices[0]].owner=i;assert.equal(E.view(g,i).rates.timber,2)
+ const [generic,specific]=g.board.ports;generic.resource=null;specific.resource='timber';g.board.vertices[generic.vertices[0]].owner=i;assert.equal(E.view(g,i).rates.timber,3)
+ g.board.vertices[specific.vertices[0]].owner=i;assert.equal(E.view(g,i).rates.timber,2)
  assert.throws(()=>E.act(g,i,{op:'offer',give:{timber:1},want:{timber:2}}));assert.throws(()=>E.act(g,i,{op:'offer',give:{timber:1},want:{}}))
  E.act(g,i,{op:'offer',give:{ore:1},want:{fiber:2},target:j});assert.throws(()=>E.act(g,(j+1)%3,{op:'accept'}));E.act(g,j,{op:'accept'});assert.equal(g.players[j].trades,1);assert.equal(g.players[i].trades,1);conservation(g)
 })
@@ -133,7 +143,7 @@ test('bonus ties preserve their owner until another player exceeds the route or 
 test('five- and six-player expansion uses official components and snake setup',()=>{
  for(const n of [5,6]){
  const g=setup(game(n));assert.equal(g.paired,true);assert.equal(g.partnerTurn,false);assert.equal(g.mainPlayer,g.first);assert.equal(g.turn,g.first)
- assert.equal(g.board.tiles.length,30);assert.equal(g.board.vertices.length,80);assert.equal(g.board.edges.length,109);assert.equal(g.board.ports.length,11);assert.equal(g.board.ports.filter(p=>p.resource===null).length,5);assert.equal(g.board.ports.filter(p=>p.resource==='fiber').length,2)
+ assert.equal(g.board.tiles.length,30);assert.equal(g.board.vertices.length,80);assert.equal(g.board.edges.length,109);checkHarbors(g,n)
  const terrain={};g.board.tiles.forEach(t=>terrain[t.resource]=(terrain[t.resource]||0)+1);assert.deepEqual(terrain,{...terrain,timber:6,fiber:6,grain:6,brick:5,ore:5,barren:2})
  const numbers={};g.board.tiles.filter(t=>t.number!==null).forEach(t=>numbers[t.number]=(numbers[t.number]||0)+1);assert.deepEqual(numbers,{2:2,3:3,4:3,5:3,6:3,8:3,9:3,10:3,11:3,12:2})
  assert.equal(g.deck.length,34);assert.equal(g.deck.filter(c=>c==='knight').length,20);assert.equal(g.deck.filter(c=>c==='victoryPoint').length,5);for(const c of ['monopoly','invention','roadBuilding'])assert.equal(g.deck.filter(k=>k===c).length,3)

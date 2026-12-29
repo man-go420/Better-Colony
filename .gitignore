@@ -4,3 +4,5 @@ node_modules/
 .tools/
 GEMINI-HANDOFF.md
 Tidebound-Gemini-Handoff.zip
+
+.better-colony-state.json
