@@ -13,17 +13,44 @@ const corners = [[1, 1], [0, 2], [-1, 1], [-1, -1], [0, -2], [1, -1]]
 const directions = [[1, 0], [0, 1], [-1, 1], [-1, 0], [0, -1], [1, -1]]
 const tokenOrder = [5, 2, 6, 3, 8, 10, 9, 12, 11, 4, 8, 10, 9, 4, 5, 6, 3, 11]
 const expansionTokens = [2, 5, 4, 6, 3, 9, 8, 11, 11, 10, 6, 3, 8, 4, 8, 10, 11, 12, 10, 5, 4, 9, 5, 9, 12, 3, 2, 6]
+const ART_VARIANTS = 5
 
-// Counterclockwise rings, from a corner, skipping barren tiles when assigning discs.
-function spiral(positions) {
+function variantDrawer() {
+  const bags = new Map()
+  return resource => {
+    let bag = bags.get(resource)
+    if (!bag || !bag.length) {
+      bag = shuffle(Array.from({ length: ART_VARIANTS }, (_, i) => i))
+      bags.set(resource, bag)
+    }
+    return bag.pop()
+  }
+}
+
+// Counterclockwise rings starting from a random true outer corner, skipping barren tiles when assigning discs.
+function spiral(positions, cornerPick = 0) {
   let remaining = positions.slice(), path = []
+  const allKeys = new Set(positions.map(([q, r]) => q + ',' + r))
+  let outerStart = null
   while (remaining.length) {
     const keys = new Set(remaining.map(([q, r]) => q + ',' + r))
     const ring = remaining.filter(([q, r]) => directions.some(([dq, dr]) => !keys.has((q + dq) + ',' + (r + dr))))
     const cx = ring.reduce((n, [q, r]) => n + 2 * q + r, 0) / ring.length
     const cy = ring.reduce((n, [q, r]) => n + 3 * r, 0) / ring.length
     ring.sort((a, b) => Math.atan2(3 * b[1] - cy, 2 * b[0] + b[1] - cx) - Math.atan2(3 * a[1] - cy, 2 * a[0] + a[1] - cx))
-    const start = ring.reduce((best, p, i) => p[1] < ring[best][1] || p[1] === ring[best][1] && p[0] > ring[best][0] ? i : best, 0)
+    let start = 0
+    if (outerStart === null) {
+      const trueCorners = ring
+        .map((p, idx) => ({ idx, deg: directions.filter(([dq, dr]) => allKeys.has((p[0] + dq) + ',' + (p[1] + dr))).length }))
+        .filter(x => x.deg === 3)
+      start = trueCorners.length ? trueCorners[cornerPick % trueCorners.length].idx : 0
+      outerStart = ring[start]
+    } else {
+      start = ring.reduce((best, p, i) =>
+        Math.hypot((2 * p[0] + p[1]) - (2 * outerStart[0] + outerStart[1]), 3 * (p[1] - outerStart[1])) <
+        Math.hypot((2 * ring[best][0] + ring[best][1]) - (2 * outerStart[0] + outerStart[1]), 3 * (ring[best][1] - outerStart[1]))
+          ? i : best, 0)
+    }
     path.push(...ring.slice(start), ...ring.slice(0, start))
     const outer = new Set(ring.map(p => p.join(',')))
     remaining = remaining.filter(p => !outer.has(p.join(',')))
@@ -38,10 +65,10 @@ function createBoard(players = 4) {
   } else {
     for (let q = -2; q <= 2; q++) for (let r = -2; r <= 2; r++) if (Math.abs(q + r) <= 2) positions.push([q, r])
   }
-  const rotation = randomInt(6)
-  const rotate = ([q, r]) => { for (let n = 0; n < rotation; n++) [q, r] = [-r, q + r]; return [q, r] }
-  const path = spiral(positions).map(rotate), rotated = positions.map(rotate)
+  // Keep upright pointy-top 3-4-5-4-3 / 3-4-5-6-5-4-3 silhouette while randomizing which corner starts the spiral.
+  const path = spiral(positions, randomInt(6))
   const tiles = [], vertices = [], edges = [], vm = new Map(), em = new Map()
+  const drawVariant = variantDrawer()
 
   // Locked Better Colony canonical resource IDs + barren
   const terrain = shuffle(
@@ -52,8 +79,9 @@ function createBoard(players = 4) {
       )
   )
 
-  for (const [q, r] of rotated) {
-    const tile = { id: tiles.length, q, r, resource: terrain.pop(), number: null, vertices: [], edges: [] }
+  for (const [q, r] of positions) {
+    const resource = terrain.pop()
+    const tile = { id: tiles.length, q, r, resource, artVariant: drawVariant(resource), number: null, vertices: [], edges: [] }
     for (const [dx, dy] of corners) {
       const x = 2 * q + r + dx, y = 3 * r + dy, key = x + ',' + y
       if (!vm.has(key)) {
@@ -90,4 +118,4 @@ function createBoard(players = 4) {
   return { tiles, vertices, edges, robber: tiles.find(t => t.resource === 'barren').id }
 }
 
-module.exports = { createBoard }
+module.exports = { createBoard, ART_VARIANTS }

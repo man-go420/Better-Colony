@@ -28,7 +28,10 @@ async function ready(url){
  for(let i=0;i<25;i++){
   try{
    const r=await fetch(url,{signal:AbortSignal.timeout(4000)})
-   if(r.ok&&(await r.text()).includes('<title>Tidebound'))return
+   if(r.ok){
+    const html=await r.text()
+    if(html.includes('<title>Better Colony')||html.includes('<title>Tidebound'))return
+   }
   }catch{}
   await new Promise(done=>setTimeout(done,1500))
  }

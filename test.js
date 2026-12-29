@@ -43,7 +43,7 @@ test('standard CATAN HTTP adapter',async suite=>{
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));origin='http://127.0.0.1:'+server.address().port
  suite.after(async()=>{dice.roll=originalRoll;server.closeAllConnections();await new Promise(resolve=>server.close(resolve))})
  await suite.test('private tables authenticate seats, enforce standard player counts, and lock host settings',async()=>{
- const t=await table(2);await t.go(0,'start',{},/3 to 6/);await t.go(1,'scene',{scene:2},/Host only/);await t.go(0,'scene',{scene:6},/Unknown world/)
+ const t=await table(2);await t.go(0,'start',{},/3 to 6/);await t.go(1,'scene',{scene:2},/Host only/);assert.equal((await t.go(0,'scene',{scene:30})).scene,30);await t.go(0,'scene',{scene:31},/Unknown world/)
  let s=await t.go(0,'scene',{scene:4});assert.equal(s.scene,4);await t.go(0,'scene',{scene:3,version:s.version-1},/Board changed/)
  const invalid=await request('/game',{room:t.state.room,key:'wrong',op:'sync'});assert.equal(invalid.response.status,400);assert.match(invalid.data.error,/Invalid seat/)
  await t.go(2,'join',{name:'captain 0',portrait:art},/unique name/);await t.go(2,'join',{name:'Captain 2',portrait:art});await t.go(3,'join',{name:'Captain 3',portrait:art});await t.go(4,'join',{name:'Captain 4',portrait:art});await t.go(5,'join',{name:'Captain 5',portrait:art});await t.go(6,'join',{name:'Captain 6',portrait:art},/full/);await t.go(1,'start',{},/Host only/)
@@ -63,7 +63,7 @@ test('standard CATAN HTTP adapter',async suite=>{
  assert.equal((await fetch(origin+'/portrait/'+'f'.repeat(40))).status,404)
  })
  await suite.test('snake setup, hidden hands, exact production, and turn changes have no tide bonus',async()=>{
- const t=await table(3),s=await setup(t);assert.equal(s.board.tiles.length,19);assert.equal(s.board.vertices.length,54);assert.equal(s.board.edges.length,72);assert.equal(s.board.ports.length,9);assert.equal(s.deck,undefined);assert.equal(s.setupOrder,undefined);assert.equal(s.developmentRemaining,25)
+ const t=await table(3),s=await setup(t);assert.equal(s.board.tiles.length,19);assert.equal(s.board.vertices.length,54);assert.equal(s.board.edges.length,72);assert.equal(s.board.ports.length,3);assert.equal(s.deck,undefined);assert.equal(s.setupOrder,undefined);assert.equal(s.developmentRemaining,25)
  const before=[]
  for(let i=0;i<3;i++){const v=await t.go(i,'sync');before.push(v.players[i].hand);assert.ok(v.players[i].devCards);for(let j=0;j<3;j++)if(i!==j){assert.equal(v.players[j].hand,undefined);assert.equal(v.players[j].devCards,undefined);assert.ok(Number.isInteger(v.players[j].resourceCount))}assert.equal(v.key,t.seats[i].key);assert.equal(v.i,i);if(i!==s.turn)assert.deepEqual(v.legal,{settlements:[],roads:[],cities:[]})}
  const total=s.board.tiles.find(tile=>tile.number&&tile.id!==s.board.robber&&tile.vertices.some(v=>s.board.vertices[v].owner!==null)).number

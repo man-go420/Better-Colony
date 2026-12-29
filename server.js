@@ -1,83 +1,554 @@
 'use strict'
-const http=require('node:http'),fs=require('node:fs'),path=require('node:path')
-const {randomBytes}=require('node:crypto')
-const engine=require('./catan-engine')
-const rooms=new Map(),uid=()=>randomBytes(20).toString('hex')
-const check=(ok,message='Illegal request')=>{if(!ok)throw Error(message)}
-function portraitPng(data){
- check(typeof data==='string'&&data.length===16384&&/^[a-zA-Z0-9+/]+$/.test(data),'Choose a pixel captain')
- const {deflateSync,crc32}=require('node:zlib'),raw=Buffer.from(data,'base64'),rows=Buffer.alloc(64*193)
- for(let y=0;y<64;y++)raw.copy(rows,y*193+1,y*192,(y+1)*192)
- const word=n=>{const b=Buffer.alloc(4);b.writeUInt32BE(n);return b}
- const chunk=(tag,b)=>{const bytes=Buffer.concat([Buffer.from(tag),b]);return Buffer.concat([word(b.length),bytes,word(crc32(bytes))])}
- return Buffer.concat([Buffer.from('89504e470d0a1a0a','hex'),chunk('IHDR',Buffer.concat([word(64),word(64),Buffer.from([8,2,0,0,0])])),chunk('IDAT',deflateSync(rows)),chunk('IEND',Buffer.alloc(0))])
+const http = require('node:http'), fs = require('node:fs'), path = require('node:path')
+const { randomBytes } = require('node:crypto')
+const engine = require('./catan-engine')
+
+const SCENE_COUNT = 31
+const BOARD_STYLES = ['painterly', 'ceramic', 'cartographer', 'solarpunk', 'brass', 'linen']
+const DICE_STYLES = ['classic', 'obsidian', 'teal', 'coral', 'gold', 'amethyst', 'glacier', 'ember', 'emerald', 'starlight']
+const TURN_TIMERS = [0, 30, 60, 90, 120, 180]
+const VP_TARGETS = [8, 10, 12]
+const LOBBY_IDLE_MS = 5 * 60 * 1000
+const GAME_TTL_MS = 24 * 60 * 60 * 1000
+const STATE_FILE = process.env.STATE_FILE || path.join(__dirname, '.better-colony-state.json')
+
+const rooms = new Map()
+const uid = () => randomBytes(20).toString('hex')
+const makeCode = () => {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+  const bytes = randomBytes(4)
+  return 'BC-' + [...bytes].map(b => chars[b % chars.length]).join('')
 }
-function snapshot(game,i,key){
- const state=game.state?engine.view(game.state,i):{players:game.players,turn:0,winner:null}
- if(game.state)state.players=state.players.map((p,j)=>({...p,avatar:game.players[j].avatar,deals:p.trades||0}))
- return {...state,room:game.room,key,i,version:game.version,started:!!game.state,scene:game.scene,chat:game.chat,events:[...(game.state?.log||[]).slice(-25).reverse(),...game.events].slice(0,30)}
+const uniqueCode = () => {
+  for (let i = 0; i < 20; i++) {
+    const c = makeCode()
+    if (![...rooms.values()].some(r => r.code === c)) return c
+  }
+  return 'BC-' + randomBytes(3).toString('hex').toUpperCase()
 }
-function play(d){
- check(d&&typeof d==='object'&&!Array.isArray(d),'Invalid request')
- let {room,key,name,op}=d,game=rooms.get(room),i=game?.keys.indexOf(key)
- if(op==='create'||op==='join'){
- check(typeof name==='string'&&/^[a-zA-Z0-9 _-]{1,18}$/.test(name)&&name.trim(),'Choose a name using letters and numbers')
- name=name.trim();const png=portraitPng(d.portrait)
- if(op==='create'){
- if(process.env.TABLE_HOST)check(d.hostKey===process.env.TABLE_HOST,'Open the private host link')
- check(rooms.size<500,'Too many tables')
- game={room:uid(),keys:[],players:[],art:new Map(),scene:0,version:0,chat:[],events:[],time:Date.now()}
- }else check(game&&!game.state&&game.players.length<6,'Room full, unavailable or already started')
- check(!game.players.some(p=>p.name.toLowerCase()===name.toLowerCase()),'Choose a unique name')
- const avatar=uid();game.art.set(avatar,png);key=uid();i=game.keys.push(key)-1;game.players.push({name,avatar})
- if(op==='create')rooms.set(game.room,game)
- game.events.unshift(name+(op==='create'?' opened the table':' joined'))
- }else{
- check(game,'Room unavailable');check(i>=0,'Invalid seat')
- if(op==='sync'){game.time=Date.now();return snapshot(game,i,key)}
- if(op==='chat'){
- check(typeof d.message==='string'&&d.message.trim()&&d.message.length<=160,'Enter up to 160 characters')
- game.sent??={};check(Date.now()-(game.sent[i]||0)>750,'Please slow down');game.sent[i]=Date.now()
- game.chat.push({i,text:d.message.trim(),n:(game.chat.at(-1)?.n||0)+1});game.chat=game.chat.slice(-40)
- }else{
- check(d.version===game.version,'Board changed. Try again.')
- if(op==='scene'){check(i===0&&!game.state,'Host only, before the game');check(Number.isInteger(d.scene)&&d.scene>=0&&d.scene<6,'Unknown world');game.scene=d.scene}
- else if(op==='start'){check(i===0&&!game.state,'Host only');check(d.environment===undefined||Object.hasOwn(engine.MAP_ENVIRONMENTS,d.environment),'Unknown environment');check(d.supplyRelay===undefined||typeof d.supplyRelay==='boolean','Invalid Supply Relay setting');game.state=engine.createGame(game.players.map(p=>p.name),{environment:d.environment,supplyRelay:d.supplyRelay})}
- else {check(game.state,'Start the game first');engine.act(game.state,i,d)}
- }
- }
- game.version++;game.time=Date.now()
- for(const send of game.listeners||[])send()
- return snapshot(game,i,key)
+const check = (ok, message = 'Illegal request') => { if (!ok) throw Error(message) }
+
+function portraitPng(data) {
+  check(typeof data === 'string' && data.length === 16384 && /^[a-zA-Z0-9+/]+$/.test(data), 'Choose a pixel captain')
+  const { deflateSync, crc32 } = require('node:zlib')
+  const raw = Buffer.from(data, 'base64'), rows = Buffer.alloc(64 * 193)
+  for (let y = 0; y < 64; y++) raw.copy(rows, y * 193 + 1, y * 192, (y + 1) * 192)
+  const word = n => { const b = Buffer.alloc(4); b.writeUInt32BE(n); return b }
+  const chunk = (tag, b) => {
+    const bytes = Buffer.concat([Buffer.from(tag), b])
+    return Buffer.concat([word(b.length), bytes, word(crc32(bytes))])
+  }
+  return Buffer.concat([
+    Buffer.from('89504e470d0a1a0a', 'hex'),
+    chunk('IHDR', Buffer.concat([word(64), word(64), Buffer.from([8, 2, 0, 0, 0])])),
+    chunk('IDAT', deflateSync(rows)),
+    chunk('IEND', Buffer.alloc(0)),
+  ])
 }
-setInterval(()=>{for(const [key,g] of rooms)if(Date.now()-g.time>86400000)rooms.delete(key)},60000).unref()
-const assets={'/captain.js':'text/javascript;charset=utf-8','/harbor.webp':'image/webp','/worlds.webp':'image/webp','/terrain.webp':'image/webp','/terrain-catan.png':'image/png'}
-const server=http.createServer(async(req,res)=>{
- res.setHeader('Cache-Control','no-store');res.setHeader('X-Content-Type-Options','nosniff')
- if(req.method==='GET'&&(req.url==='/'||assets[req.url])){
- const file=path.join(__dirname,req.url==='/'?'index.html':req.url.slice(1))
- if(!fs.existsSync(file)){res.statusCode=404;return res.end('Not found')}
- res.setHeader('Content-Type',req.url==='/'?'text/html;charset=utf-8':assets[req.url]);return fs.createReadStream(file).pipe(res)
- }
- if(req.method==='GET'&&/^\/portrait\/[a-f0-9]{40}$/.test(req.url)){
- for(const g of rooms.values()){const image=g.art.get(req.url.slice(10));if(image){res.setHeader('Content-Type','image/png');res.setHeader('Cross-Origin-Resource-Policy','same-origin');return res.end(image)}}
- res.statusCode=404;return res.end()
- }
- res.setHeader('Content-Type','application/json')
- try{
- check(req.method==='POST'&&['/game','/live'].includes(req.url)&&req.headers['content-type']==='application/json','Unknown endpoint')
- let body='';for await(const part of req){body+=part;check(body.length<24000,'Request too large')}
- const d=JSON.parse(body)
- if(req.url==='/live'){
- const game=rooms.get(d.room),i=game?.keys.indexOf(d.key);check(game&&i>=0,'Invalid seat')
- game.listeners??=new Set();check(game.listeners.size<30,'Too many open tabs')
- res.writeHead(200,{'Content-Type':'application/x-ndjson','Cache-Control':'no-store, no-transform','X-Accel-Buffering':'no'})
- const send=()=>{if(res.writableLength>262144)return res.destroy();res.write(JSON.stringify(snapshot(game,i,d.key))+'\n')}
- game.listeners.add(send);const timer=setInterval(()=>{if(!rooms.has(d.room))res.end();else res.write('\n')},15000)
- res.on('close',()=>{clearInterval(timer);game.listeners.delete(send)});send();return
- }
- res.end(JSON.stringify(play(d)))
- }catch(e){res.statusCode=400;res.end(JSON.stringify({error:e.message}))}
+
+let saveTimer = null
+function persistNow() {
+  try {
+    const serialized = [...rooms.entries()].map(([id, g]) => ({
+      id, room: g.room, code: g.code, keys: g.keys, players: g.players,
+      art: [...g.art.entries()].map(([k, buf]) => [k, buf.toString('base64')]),
+      scene: g.scene, boardStyle: g.boardStyle || 'painterly',
+      isPublic: Boolean(g.isPublic), password: g.password || '',
+      allowSpectators: Boolean(g.allowSpectators),
+      tableName: g.tableName || '', maxPlayers: g.maxPlayers || 6,
+      turnTimer: g.turnTimer || 0, autoEndTurn: Boolean(g.autoEndTurn),
+      victoryPoints: g.victoryPoints || 10, turnEndsAt: g.turnEndsAt || null,
+      environment: g.environment || 'sea',
+      rules: g.rules || {},
+      createdAt: g.createdAt || g.time, version: g.version,
+      chat: g.chat, events: g.events, time: g.time, state: g.state || null,
+    }))
+    const tmp = STATE_FILE + '.tmp'
+    fs.writeFileSync(tmp, JSON.stringify({ savedAt: Date.now(), rooms: serialized }))
+    fs.renameSync(tmp, STATE_FILE)
+  } catch (e) { console.error('State save warning:', e.message) }
+}
+function scheduleSave() {
+  if (process.env.NODE_ENV === 'test' || require.main !== module) return
+  clearTimeout(saveTimer)
+  saveTimer = setTimeout(persistNow, 250)
+}
+function loadState() {
+  if (process.env.NODE_ENV === 'test' || require.main !== module) return
+  if (!fs.existsSync(STATE_FILE)) return
+  try {
+    const parsed = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'))
+    if (!Array.isArray(parsed.rooms)) return
+    const now = Date.now()
+    for (const g of parsed.rooms) {
+      const limit = g.state ? GAME_TTL_MS : LOBBY_IDLE_MS
+      if (now - (g.time || 0) > limit) continue
+      rooms.set(g.id, {
+        room: g.room,
+        code: typeof g.code === 'string' && g.code ? g.code : uniqueCode(),
+        keys: g.keys, players: g.players,
+        art: new Map((g.art || []).map(([k, b64]) => [k, Buffer.from(b64, 'base64')])),
+        scene: g.scene || 0,
+        boardStyle: BOARD_STYLES.includes(g.boardStyle) ? g.boardStyle : 'painterly',
+        isPublic: Boolean(g.isPublic),
+        password: typeof g.password === 'string' ? g.password : '',
+        allowSpectators: Boolean(g.allowSpectators),
+        tableName: typeof g.tableName === 'string' && g.tableName.trim() ? g.tableName.trim().slice(0, 28) : ((g.players?.[0]?.name || 'Host') + "'s Table"),
+        maxPlayers: Number.isInteger(g.maxPlayers) && g.maxPlayers >= 3 && g.maxPlayers <= 6 ? g.maxPlayers : 6,
+        turnTimer: TURN_TIMERS.includes(g.turnTimer) ? g.turnTimer : 0,
+        autoEndTurn: Boolean(g.autoEndTurn),
+        victoryPoints: VP_TARGETS.includes(g.victoryPoints) ? g.victoryPoints : 10,
+        turnEndsAt: g.turnEndsAt || null,
+        environment: Object.hasOwn(engine.MAP_ENVIRONMENTS, g.environment) ? g.environment : 'sea',
+        rules: g.rules || {},
+        createdAt: g.createdAt || g.time || now,
+        version: g.version || 0, chat: g.chat || [], events: g.events || [],
+        time: g.time || now, lastSeen: {}, liveCounts: {}, state: g.state || undefined,
+      })
+    }
+    console.log(`Restored ${rooms.size} room(s) from disk.`)
+  } catch (e) { console.error('State load warning:', e.message) }
+}
+
+function presenceList(game) {
+  const now = Date.now()
+  return game.players.map((p, j) => {
+    const seen = game.lastSeen?.[j] || 0
+    const online = (game.liveCounts?.[j] || 0) > 0 || (now - seen) < 12000
+    return { avatar: p.avatar, ready: !!p.ready, diceColor: p.diceColor || 'classic', team: p.team || null, online }
+  })
+}
+
+function rulesetOf(g) {
+  const maxP = g.maxPlayers || 6
+  return {
+    environment: g.environment || 'sea',
+    boardSize: maxP > 4 ? '5–6 Expansion (30 hex)' : 'Base (19 hex)',
+    scene: g.scene || 0,
+    boardStyle: g.boardStyle || 'painterly',
+    turnTimer: g.turnTimer || 0,
+    autoEndTurn: Boolean(g.autoEndTurn),
+    victoryPoints: g.victoryPoints || 10,
+    allowSpectators: Boolean(g.allowSpectators),
+    rules: engine.normalizeRules(g.rules || {}, g.players.length || maxP),
+  }
+}
+
+function publicLobbies() {
+  const now = Date.now(), list = []
+  for (const g of rooms.values()) {
+    if (g.state || !g.isPublic || now - g.time > LOBBY_IDLE_MS) continue
+    const meta = presenceList(g)
+    list.push({
+      room: g.room, code: g.code,
+      tableName: g.tableName || ((g.players[0]?.name || 'Host') + "'s Table"),
+      host: g.players[0]?.name || 'Host',
+      hasPassword: Boolean(g.password),
+      players: g.players.map((p, j) => ({ name: p.name, avatar: p.avatar, ready: meta[j].ready, online: meta[j].online })),
+      playerCount: g.players.length,
+      maxPlayers: g.maxPlayers || 6,
+      ruleset: rulesetOf(g),
+      scene: g.scene || 0,
+      boardStyle: g.boardStyle || 'painterly',
+      environment: g.environment || 'sea',
+      supplyRelay: Boolean(g.rules?.supplyRelay),
+      turnTimer: g.turnTimer || 0,
+      victoryPoints: g.victoryPoints || 10,
+      createdAt: g.createdAt || g.time,
+      version: g.version,
+    })
+  }
+  return list.sort((a, b) => b.createdAt - a.createdAt)
+}
+
+function findRoomByIdOrCode(idOrCode) {
+  if (!idOrCode || typeof idOrCode !== 'string') return null
+  if (rooms.has(idOrCode)) return rooms.get(idOrCode)
+  const norm = idOrCode.trim().toUpperCase()
+  for (const g of rooms.values()) if (g.code === norm) return g
+  return null
+}
+
+function snapshot(game, i, key) {
+  const state = game.state ? engine.view(game.state, i) : { players: game.players, turn: 0, winner: null }
+  const meta = presenceList(game)
+  state.players = state.players.map((p, j) => ({ ...p, ...meta[j], deals: p.trades || 0 }))
+  return {
+    ...state,
+    room: game.room, code: game.code, key, i, version: game.version, started: !!game.state,
+    scene: game.scene, boardStyle: game.boardStyle || 'painterly',
+    isPublic: Boolean(game.isPublic),
+    hasPassword: Boolean(game.password),
+    allowSpectators: Boolean(game.allowSpectators),
+    tableName: game.tableName || ((game.players[0]?.name || 'Host') + "'s Table"),
+    maxPlayers: game.maxPlayers || 6,
+    turnTimer: game.turnTimer || 0,
+    autoEndTurn: Boolean(game.autoEndTurn),
+    victoryPoints: game.victoryPoints || 10,
+    turnEndsAt: game.turnEndsAt || null,
+    rules: game.state ? game.state.options : engine.normalizeRules(game.rules || {}, game.players.length || game.maxPlayers),
+    rawRules: game.rules || {},
+    ruleset: rulesetOf(game),
+    environment: game.state ? state.environment : (game.environment || 'sea'),
+    supplyRelay: game.state ? Boolean(state.supplyRelayEnabled) : Boolean(game.rules?.supplyRelay),
+    chat: game.chat,
+    events: [...(game.state?.log || []).slice(-25).reverse(), ...game.events].slice(0, 30),
+  }
+}
+
+function applySettings(game, d) {
+  if (d.isPublic !== undefined) game.isPublic = Boolean(d.isPublic)
+  if (d.allowSpectators !== undefined) game.allowSpectators = Boolean(d.allowSpectators)
+  if (d.autoEndTurn !== undefined) game.autoEndTurn = Boolean(d.autoEndTurn)
+  if (d.password !== undefined) {
+    check(typeof d.password === 'string' && d.password.length <= 24, 'Password must be 24 characters or fewer')
+    game.password = d.password.trim()
+  }
+  if (d.tableName !== undefined) {
+    check(typeof d.tableName === 'string', 'Invalid table name')
+    const trimmed = d.tableName.trim().slice(0, 28)
+    game.tableName = trimmed || ((game.players[0]?.name || 'Host') + "'s Table")
+  }
+  if (d.maxPlayers !== undefined) {
+    const min = Math.max(3, game.players.length)
+    check(Number.isInteger(d.maxPlayers) && d.maxPlayers >= min && d.maxPlayers <= 6, `Max players must be between ${min} and 6`)
+    game.maxPlayers = d.maxPlayers
+  }
+  if (d.turnTimer !== undefined) {
+    check(TURN_TIMERS.includes(d.turnTimer), 'Invalid turn timer')
+    game.turnTimer = d.turnTimer
+  }
+  if (d.victoryPoints !== undefined) {
+    check(VP_TARGETS.includes(d.victoryPoints), 'Victory points must be 8, 10, or 12')
+    game.victoryPoints = d.victoryPoints
+  }
+  if (d.environment !== undefined) {
+    check(Object.hasOwn(engine.MAP_ENVIRONMENTS, d.environment), 'Unknown environment')
+    game.environment = d.environment
+  }
+  game.rules ??= {}
+  if (d.supplyRelay !== undefined) {
+    check(typeof d.supplyRelay === 'boolean', 'Invalid Supply Relay')
+    game.rules.supplyRelay = d.supplyRelay
+  }
+  if (d.rules && typeof d.rules === 'object') {
+    for (const key of Object.keys(engine.OPTIONAL_RULES)) {
+      if (d.rules[key] !== undefined) {
+        if (key === "supplyRelay") check(typeof d.rules[key] === "boolean", "Invalid Supply Relay")
+        game.rules[key] = Boolean(d.rules[key])
+      }
+    }
+  }
+}
+
+function resetTurnClock(game) {
+  if (!game.state || game.state.winner !== null || !(game.turnTimer > 0)) { game.turnEndsAt = null; return }
+  game.turnEndsAt = Date.now() + game.turnTimer * 1000
+}
+
+function play(d) {
+  check(d && typeof d === 'object' && !Array.isArray(d), 'Invalid request')
+  let { room, key, name, op } = d
+  let game = findRoomByIdOrCode(room)
+  let i = game?.keys.indexOf(key)
+
+  if (op === 'create' || op === 'join') {
+    check(typeof name === 'string' && /^[a-zA-Z0-9 _-]{1,18}$/.test(name) && name.trim(), 'Choose a name using letters and numbers')
+    name = name.trim()
+    const png = portraitPng(d.portrait)
+    if (op === 'create') {
+      if (process.env.TABLE_HOST) check(d.hostKey === process.env.TABLE_HOST, 'Open the private host link')
+      check(rooms.size < 500, 'Too many tables')
+      const now = Date.now()
+      game = {
+        room: uid(), code: uniqueCode(), keys: [], players: [], art: new Map(),
+        scene: 0, boardStyle: 'painterly',
+        isPublic: Boolean(d.isPublic), password: '', allowSpectators: false,
+        tableName: name + "'s Table", maxPlayers: 6,
+        turnTimer: 0, autoEndTurn: false, victoryPoints: 10, turnEndsAt: null,
+        environment: 'sea', rules: {},
+        createdAt: now, version: 0, chat: [], events: [], time: now, lastSeen: {}, liveCounts: {},
+      }
+      applySettings(game, d)
+    } else {
+      check(game && !game.state && game.players.length < (game.maxPlayers || 6), 'Room full, unavailable or already started')
+      if (game.password) check(typeof d.password === 'string' && d.password.trim() === game.password, 'Incorrect lobby password')
+    }
+    check(!game.players.some(p => p.name.toLowerCase() === name.toLowerCase()), 'Choose a unique name')
+    const avatar = uid(); game.art.set(avatar, png); key = uid(); i = game.keys.push(key) - 1
+    const diceColor = DICE_STYLES.includes(d.diceColor) ? d.diceColor : DICE_STYLES[i % DICE_STYLES.length]
+    const team = engine.TEAM_COLORS[Math.floor(i / 2) % 3]
+    game.players.push({ name, avatar, ready: i === 0, diceColor, team })
+    game.lastSeen[i] = Date.now()
+    if (op === 'create') rooms.set(game.room, game)
+    game.events.unshift(name + (op === 'create' ? ' opened the table' : ' joined'))
+  } else {
+    check(game, 'Room unavailable'); check(i >= 0, 'Invalid seat')
+    game.lastSeen ??= {}; game.lastSeen[i] = Date.now()
+    if (op === 'sync') {
+      if (game.state) game.time = Date.now()
+      return snapshot(game, i, key)
+    }
+    if (op === 'leave') {
+      if (i === 0) {
+        rooms.delete(game.room); scheduleSave()
+        for (const send of game.listeners || []) send({ disbanded: true, reason: 'The host disbanded the room.' })
+        return { left: true, disbanded: true }
+      }
+      const [removed] = game.players.splice(i, 1); game.keys.splice(i, 1)
+      if (removed?.avatar) game.art.delete(removed.avatar)
+      game.events.unshift(removed.name + ' left the room')
+      game.version++; game.time = Date.now(); scheduleSave()
+      for (const send of game.listeners || []) send()
+      return { left: true, disbanded: false }
+    }
+    if (op === 'ready') {
+      check(!game.state, 'Already started')
+      game.players[i].ready = d.ready !== undefined ? Boolean(d.ready) : !game.players[i].ready
+    } else if (op === 'diceColor') {
+      // Locked once the game starts!
+      check(!game.state, 'Dice color is locked once the game starts')
+      check(DICE_STYLES.includes(d.diceColor), 'Unknown dice color')
+      game.players[i].diceColor = d.diceColor
+    } else if (op === 'team') {
+      check(!game.state, 'Teams are locked once the game starts')
+      check(engine.TEAM_COLORS.includes(d.team), 'Choose crimson, teal, or gold')
+      const count = game.players.filter((pl, idx) => idx !== i && pl.team === d.team).length
+      check(count < 2, 'That team already has 2 players')
+      game.players[i].team = d.team
+    } else if (op === 'settings') {
+      check(i === 0 && !game.state, 'Host only, before the game')
+      applySettings(game, d)
+    } else if (op === 'kick') {
+      check(i === 0 && !game.state, 'Host only, before the game')
+      check(Number.isInteger(d.target) && d.target > 0 && d.target < game.players.length, 'Choose another player to remove')
+      const [removed] = game.players.splice(d.target, 1); game.keys.splice(d.target, 1)
+      game.events.unshift(removed.name + ' was removed from the lobby')
+    } else if (op === 'transferHost') {
+      check(i === 0 && !game.state, 'Host only, before the game')
+      check(Number.isInteger(d.target) && d.target > 0 && d.target < game.players.length, 'Choose another player')
+      const p = game.players.splice(d.target, 1)[0], k = game.keys.splice(d.target, 1)[0]
+      game.players.unshift(p); game.keys.unshift(k)
+      game.events.unshift(p.name + ' is now the host')
+      i = game.keys.indexOf(key)
+    } else if (op === 'chat') {
+      check(typeof d.message === 'string' && d.message.trim() && d.message.length <= 160, 'Enter up to 160 characters')
+      game.sent ??= {}; check(Date.now() - (game.sent[i] || 0) > 750, 'Please slow down'); game.sent[i] = Date.now()
+      game.chat.push({ i, text: d.message.trim(), n: (game.chat.at(-1)?.n || 0) + 1 })
+      game.chat = game.chat.slice(-40)
+    } else {
+      check(d.version === game.version, 'Board changed. Try again.')
+      if (op === 'scene') {
+        check(i === 0 && !game.state, 'Host only, before the game')
+        check(Number.isInteger(d.scene) && d.scene >= 0 && d.scene < SCENE_COUNT, 'Unknown world')
+        game.scene = d.scene
+      } else if (op === 'boardStyle') {
+        check(i === 0 && !game.state, 'Host only, before the game')
+        check(BOARD_STYLES.includes(d.boardStyle), 'Unknown board style')
+        game.boardStyle = d.boardStyle
+      } else if (op === 'start') {
+        check(i === 0 && !game.state, 'Host only')
+        const env = d.environment !== undefined ? d.environment : (game.environment || 'sea')
+        check(Object.hasOwn(engine.MAP_ENVIRONMENTS, env), 'Unknown environment')
+        if (d.supplyRelay !== undefined) check(typeof d.supplyRelay === 'boolean', 'Invalid Supply Relay')
+        game.environment = env
+        if (d.soloTest && game.players.length < 3) {
+          let n = 1
+          while (game.players.length < 3) {
+            const pName = 'Test Seat ' + n++
+            game.keys.push(uid())
+            game.players.push({ name: pName, avatar: null, ready: true, diceColor: DICE_STYLES[game.players.length % DICE_STYLES.length], team: engine.TEAM_COLORS[Math.floor(game.players.length / 2) % 3], isTestSeat: true })
+          }
+          game.events.unshift('Started in solo test mode')
+        }
+        const normalized = engine.normalizeRules(game.rules || {}, game.players.length)
+        if (d.supplyRelay !== undefined) normalized.supplyRelay = d.supplyRelay
+        game.state = engine.createGame(game.players.map(p => p.name), {
+          environment: env,
+          victoryPoints: game.victoryPoints || 10,
+          teams: game.players.map(p => p.team),
+          ...normalized,
+        })
+        resetTurnClock(game)
+      } else {
+        check(game.state, 'Start the game first')
+        const prevTurn = game.state.turn, prevPhase = game.state.phase
+        engine.act(game.state, i, d)
+        if (game.state.winner !== null || game.state.turn !== prevTurn || (prevPhase === 'setupRoad' && game.state.phase === 'roll')) {
+          resetTurnClock(game)
+        }
+      }
+    }
+  }
+  game.version++; game.time = Date.now()
+  scheduleSave()
+  for (const send of game.listeners || []) send()
+  return snapshot(game, i, key)
+}
+
+// Idle lobby cleanup + Blackjack timer-forfeit check
+setInterval(() => {
+  const now = Date.now()
+  let changed = false
+  for (const [key, g] of rooms) {
+    const limit = g.state ? GAME_TTL_MS : LOBBY_IDLE_MS
+    if (now - g.time > limit) { rooms.delete(key); changed = true; continue }
+    if (g.state?.bj && g.turnEndsAt && now >= g.turnEndsAt) {
+      try {
+        engine.act(g.state, g.state.bj.player, { op: 'bjForfeit' })
+        g.version++; g.time = now; changed = true
+        for (const send of g.listeners || []) send()
+      } catch {}
+    }
+  }
+  if (changed) scheduleSave()
+}, 5000).unref()
+
+const assets = {
+  '/blackjack-table.jpg': 'image/jpeg',
+  '/blackjack-vfx-sheet.png': 'image/png',
+  '/card-back.png': 'image/png',
+  '/cards-sheet.png': 'image/png',
+  '/casino-icons-sheet.png': 'image/png',
+  '/crown-shimmer-sheet.png': 'image/png',
+  '/harbor-pier.png': 'image/png',
+  '/rule-tokens-sheet.png': 'image/png',
+  '/team-frames-sheet.png': 'image/png',
+  '/alpine_highland_5x6.png': 'image/png',
+  '/arctic_glacial_5x6.png': 'image/png',
+  '/desert_mirage_5x6.png': 'image/png',
+  '/jungle_canopy_5x6.png': 'image/png',
+  '/mycelium_abyss_5x6.png': 'image/png',
+  '/sea_maritime_5x6.png': 'image/png',
+  '/solarpunk_zenith_5x6.png': 'image/png',
+  '/space_orbital_5x6.png': 'image/png',
+  '/steampunk_brass_5x6.png': 'image/png',
+  '/volcanic_forge_5x6.png': 'image/png',
+  '/world_06_misty_fjords.png': 'image/png',
+  '/world_07_autumn_harbor.png': 'image/png',
+  '/world_08_storm_coast.png': 'image/png',
+  '/world_09_tropical_lagoon.png': 'image/png',
+  '/world_10_bioluminescent_shore.png': 'image/png',
+  '/world_11_volcanic_caldera.png': 'image/png',
+  '/world_12_snowy_port.png': 'image/png',
+  '/world_13_desert_oasis.png': 'image/png',
+  '/world_14_mangrove_delta.png': 'image/png',
+  '/world_15_moonlit_cliffs.png': 'image/png',
+  '/world_16_emerald_archipelago.png': 'image/png',
+  '/world_17_sunken_ruins.png': 'image/png',
+  '/world_18_amber_savanna_coast.png': 'image/png',
+  '/world_19_cherry_blossom_strait.png': 'image/png',
+  '/world_20_aurora_cove.png': 'image/png',
+  '/world_21_basalt_columns.png': 'image/png',
+  '/world_22_misty_bamboo_bay.png': 'image/png',
+  '/world_23_salt_flats.png': 'image/png',
+  '/world_24_redwood_inlet.png': 'image/png',
+  '/world_25_copper_canyon.png': 'image/png',
+  '/world_26_lavender_fjord.png': 'image/png',
+  '/world_27_frozen_lighthouse.png': 'image/png',
+  '/world_28_lantern_harbor.png': 'image/png',
+  '/world_29_jade_terraces.png': 'image/png',
+  '/world_30_starlight_atoll.png': 'image/png',
+  '/dice_classic_ivory.png': 'image/png',
+  '/dice_coral_reef.png': 'image/png',
+  '/dice_emerald_jade.png': 'image/png',
+  '/dice_glacier_frost.png': 'image/png',
+  '/dice_midnight_obsidian.png': 'image/png',
+  '/dice_royal_amethyst.png': 'image/png',
+  '/dice_sea_glass_teal.png': 'image/png',
+  '/dice_starlight_chrome.png': 'image/png',
+  '/dice_sunlit_gold.png': 'image/png',
+  '/dice_volcanic_ember.png': 'image/png',
+  '/style_better_colony_painterly.png': 'image/png',
+  '/style_cartographers_ink.png': 'image/png',
+  '/style_coastal_linen.png': 'image/png',
+  '/style_midnight_brass.png': 'image/png',
+  '/style_nordic_ceramic.png': 'image/png',
+  '/style_solarpunk_glass.png': 'image/png',
+
+  '/captain.js': 'text/javascript;charset=utf-8',
+  '/harbor.webp': 'image/webp',
+  '/worlds.webp': 'image/webp',
+  '/terrain.webp': 'image/webp',
+  '/terrain-catan.png': 'image/png',
+  '/terrain-variants.jpg': 'image/jpeg',
+  '/extensions-concept.jpg': 'image/jpeg',
+  '/worlds-pack-1.jpg': 'image/jpeg',
+  '/worlds-pack-2.jpg': 'image/jpeg',
+  '/worlds-pack-3.jpg': 'image/jpeg',
+  '/worlds-pack-4.jpg': 'image/jpeg',
+  '/world-starlight.jpg': 'image/jpeg',
+}
+
+const server = http.createServer(async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store')
+  res.setHeader('X-Content-Type-Options', 'nosniff')
+  if (req.method === 'GET' && req.url === '/ping') {
+    res.setHeader('Content-Type', 'application/json')
+    return res.end(JSON.stringify({ t: Date.now() }))
+  }
+  if (req.method === 'GET' && (req.url === '/' || assets[req.url])) {
+    const file = path.join(__dirname, req.url === '/' ? 'index.html' : req.url.slice(1))
+    if (!fs.existsSync(file)) { res.statusCode = 404; return res.end('Not found') }
+    res.setHeader('Content-Type', req.url === '/' ? 'text/html;charset=utf-8' : assets[req.url])
+    return fs.createReadStream(file).pipe(res)
+  }
+  if (req.method === 'GET' && req.url === '/lobbies') {
+    res.setHeader('Content-Type', 'application/json')
+    return res.end(JSON.stringify({ lobbies: publicLobbies() }))
+  }
+  if (req.method === 'GET' && /^\/portrait\/[a-f0-9]{40}$/.test(req.url)) {
+    for (const g of rooms.values()) {
+      const image = g.art.get(req.url.slice(10))
+      if (image) {
+        res.setHeader('Content-Type', 'image/png')
+        res.setHeader('Cross-Origin-Resource-Policy', 'same-origin')
+        return res.end(image)
+      }
+    }
+    res.statusCode = 404; return res.end()
+  }
+  res.setHeader('Content-Type', 'application/json')
+  try {
+    check(req.method === 'POST' && ['/game', '/live'].includes(req.url) && req.headers['content-type'] === 'application/json', 'Unknown endpoint')
+    let body = ''
+    for await (const part of req) { body += part; check(body.length < 24000, 'Request too large') }
+    const d = JSON.parse(body)
+    if (req.url === '/live') {
+      const game = findRoomByIdOrCode(d.room), i = game?.keys.indexOf(d.key)
+      check(game && i >= 0, 'Invalid seat')
+      game.listeners ??= new Set(); check(game.listeners.size < 30, 'Too many open tabs')
+      game.liveCounts ??= {}; game.liveCounts[i] = (game.liveCounts[i] || 0) + 1
+      game.lastSeen ??= {}; game.lastSeen[i] = Date.now()
+      res.writeHead(200, { 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-store, no-transform', 'X-Accel-Buffering': 'no' })
+      const send = (payload) => {
+        if (res.destroyed || res.writableLength > 262144) return res.destroy()
+        if (payload?.disbanded) { res.write(JSON.stringify(payload) + '\n'); return res.end() }
+        res.write(JSON.stringify(snapshot(game, i, d.key)) + '\n')
+      }
+      game.listeners.add(send)
+      const timer = setInterval(() => {
+        if (!rooms.has(game.room)) res.end()
+        else if (!res.destroyed) { game.lastSeen[i] = Date.now(); res.write('\n') }
+      }, 15000)
+      res.on('close', () => {
+        clearInterval(timer); game.listeners.delete(send)
+        if (game.liveCounts[i] > 0) game.liveCounts[i]--
+        for (const fn of game.listeners) fn()
+      })
+      for (const fn of game.listeners) fn()
+      return
+    }
+    res.end(JSON.stringify(play(d)))
+  } catch (e) {
+    res.statusCode = 400
+    res.end(JSON.stringify({ error: e.message }))
+  }
 })
-if(require.main===module)server.listen(process.env.PORT||3030,process.env.HOST||'127.0.0.1')
-module.exports={server,play,dice:engine.dice}
+
+if (require.main === module) {
+  loadState()
+  server.listen(process.env.PORT || 3030, process.env.HOST || '127.0.0.1')
+}
+
+module.exports = { server, play, dice: engine.dice, SCENE_COUNT, BOARD_STYLES, DICE_STYLES, TURN_TIMERS, VP_TARGETS, LOBBY_IDLE_MS, publicLobbies }
