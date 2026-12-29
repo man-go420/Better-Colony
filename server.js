@@ -246,6 +246,19 @@ function resetTurnClock(game) {
   game.turnEndsAt = Date.now() + game.turnTimer * 1000
 }
 
+// Presence, chat and connections follow the player when lobby positions change.
+function reindexLobby(game, oldKeys) {
+  const seats = oldKeys.map(k => game.keys.indexOf(k))
+  for (const prop of ['lastSeen','liveCounts','sent']) {
+    const before = game[prop] || {}
+    game[prop] = {}
+    seats.forEach((seat, old) => {
+      if (seat >= 0 && before[old] !== undefined) game[prop][seat] = before[old]
+    })
+  }
+  game.chat = game.chat.filter(m => seats[m.i] >= 0).map(m => ({...m,i:seats[m.i]}))
+}
+
 function play(d) {
   check(d && typeof d === 'object' && !Array.isArray(d), 'Invalid request')
   let { room, key, name, op } = d
@@ -295,7 +308,11 @@ function play(d) {
         for (const send of game.listeners || []) send({ disbanded: true, reason: 'The host disbanded the room.' })
         return { left: true, disbanded: true }
       }
+      // The engine indexes the entire board by seat. Keep an in-game seat for reconnects.
+      if (game.state) return { left: true, resumable: true }
+      const oldKeys = game.keys.slice()
       const [removed] = game.players.splice(i, 1); game.keys.splice(i, 1)
+      reindexLobby(game,oldKeys)
       if (removed?.avatar) game.art.delete(removed.avatar)
       game.events.unshift(removed.name + ' left the room')
       game.version++; game.time = Date.now(); scheduleSave()
@@ -322,13 +339,18 @@ function play(d) {
     } else if (op === 'kick') {
       check(i === 0 && !game.state, 'Host only, before the game')
       check(Number.isInteger(d.target) && d.target > 0 && d.target < game.players.length, 'Choose another player to remove')
+      const oldKeys = game.keys.slice()
       const [removed] = game.players.splice(d.target, 1); game.keys.splice(d.target, 1)
+      reindexLobby(game,oldKeys)
+      game.art.delete(removed.avatar)
       game.events.unshift(removed.name + ' was removed from the lobby')
     } else if (op === 'transferHost') {
       check(i === 0 && !game.state, 'Host only, before the game')
       check(Number.isInteger(d.target) && d.target > 0 && d.target < game.players.length, 'Choose another player')
+      const oldKeys = game.keys.slice()
       const p = game.players.splice(d.target, 1)[0], k = game.keys.splice(d.target, 1)[0]
       game.players.unshift(p); game.keys.unshift(k)
+      reindexLobby(game,oldKeys)
       game.events.unshift(p.name + ' is now the host')
       i = game.keys.indexOf(key)
     } else if (op === 'chat') {
@@ -522,18 +544,22 @@ const server = http.createServer(async (req, res) => {
       game.lastSeen ??= {}; game.lastSeen[i] = Date.now()
       res.writeHead(200, { 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-store, no-transform', 'X-Accel-Buffering': 'no' })
       const send = (payload) => {
+        if (res.writableEnded) return
         if (res.destroyed || res.writableLength > 262144) return res.destroy()
         if (payload?.disbanded) { res.write(JSON.stringify(payload) + '\n'); return res.end() }
-        res.write(JSON.stringify(snapshot(game, i, d.key)) + '\n')
+        const seat = game.keys.indexOf(d.key)
+        if (seat < 0) return res.end(JSON.stringify({disbanded:true, reason:'You are no longer in this lobby.'}) + '\n')
+        res.write(JSON.stringify(snapshot(game, seat, d.key)) + '\n')
       }
       game.listeners.add(send)
       const timer = setInterval(() => {
         if (!rooms.has(game.room)) res.end()
-        else if (!res.destroyed) { game.lastSeen[i] = Date.now(); res.write('\n') }
+        else if (!res.destroyed && game.keys.includes(d.key)) { game.lastSeen[game.keys.indexOf(d.key)] = Date.now(); res.write('\n') }
       }, 15000)
       res.on('close', () => {
         clearInterval(timer); game.listeners.delete(send)
-        if (game.liveCounts[i] > 0) game.liveCounts[i]--
+        const seat = game.keys.indexOf(d.key)
+        if (seat >= 0 && game.liveCounts[seat] > 0) game.liveCounts[seat]--
         for (const fn of game.listeners) fn()
       })
       for (const fn of game.listeners) fn()

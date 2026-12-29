@@ -91,6 +91,41 @@ test('standard CATAN HTTP adapter',async suite=>{
  const reconnect=await openLive(t.body(1));try{const state=await reconnect.next();assert.equal(state.i,1);assert.equal(state.key,t.seats[1].key);assert.equal(state.chat.at(-1).text,'Ready to trade!');const sync=await t.go(1,'sync');assert.deepEqual(state.players[1].hand,sync.players[1].hand);assert.deepEqual(state.board,sync.board)}finally{await reconnect.close()}
  const invalid=await request('/live',{room:t.state.room,key:'wrong'});assert.equal(invalid.response.status,400);assert.match(invalid.data.error,/Invalid seat/)
  })
+ await suite.test('live lobby seats follow guests through departure, transfer and removal',async()=>{
+  const t=await table(4)
+  await t.go(3,'chat',{message:'Still here'})
+  const live=await openLive(t.body(3))
+  try{
+   assert.equal((await live.next()).i,3)
+   await request('/game',{...t.body(1),op:'leave'})
+   const moved=await live.next()
+   assert.equal(moved.i,2)
+   assert.equal(moved.players[moved.i].name,'Captain 3')
+   assert.equal(moved.chat.at(-1).i,2)
+   await t.go(0,'transferHost',{target:2})
+   const host=await live.next()
+   assert.equal(host.i,0)
+   assert.equal(host.key,t.seats[3].key)
+   assert.equal(host.chat.at(-1).i,0)
+   await t.go(3,'transferHost',{target:1})
+   assert.equal((await live.next()).i,1)
+   await t.go(0,'kick',{target:1})
+   assert.equal((await live.next()).disbanded,true)
+   const remaining=await t.go(2,'sync')
+   assert.deepEqual(remaining.players.map(p=>p.name),['Captain 0','Captain 2'])
+  }finally{await live.close()}
+ })
+ await suite.test('leaving during a match preserves all board seats for reconnection',async()=>{
+  const t=await table(3)
+  await setup(t)
+  const before=await t.go(1,'sync')
+  const left=await request('/game',{...t.body(1),op:'leave'})
+  assert.equal(left.data.resumable,true)
+  const after=await t.go(1,'sync')
+  assert.equal(after.i,1)
+  assert.deepEqual(after.board,before.board)
+  assert.equal((await t.go(2,'sync')).players[2].name,'Captain 2')
+ })
  await suite.test('game assets and request boundaries are served correctly',async()=>{
  for(const [path,type] of [['/','text/html'],['/captain.js','text/javascript'],['/harbor.webp','image/webp'],['/worlds.webp','image/webp'],['/terrain.webp','image/webp']]){const response=await fetch(origin+path);assert.equal(response.status,200,path);assert.ok(response.headers.get('content-type').startsWith(type));assert.equal(response.headers.get('x-content-type-options'),'nosniff');assert.ok((await response.arrayBuffer()).byteLength>0)}
  if(fs.existsSync('terrain-catan.png')){const response=await fetch(origin+'/terrain-catan.png');assert.equal(response.status,200);assert.equal(response.headers.get('content-type'),'image/png')}
