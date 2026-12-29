@@ -1,0 +1,108 @@
+<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width, initial-scale=1"><title>Tidebound • Private table</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#092a36;color:#fcf3d9;font:15px/1.5 system-ui}#sea,canvas{position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:-1}#sea{background:linear-gradient(#04182830,#00172875),url(harbor.webp) center/cover;z-index:-2}header,main,.row,label{display:flex;align-items:center;justify-content:space-between;gap:10px}header{padding:14px 4%;background:#041e29ce;border-bottom:1px solid #ffffff29}strong,h1,h2{font-family:Georgia;font-weight:normal;margin:0}strong{font-size:26px;letter-spacing:2px}h1{font-size:clamp(46px,6vw,78px);line-height:1.1}h2{font-size:28px}main{max-width:1480px;margin:auto;padding:2vw;min-height:84vh}aside,article{background:#082431f5;padding:22px;border:1px solid #b2d6d740;border-radius:20px;box-shadow:0 16px 50px #00131d70}aside{width:355px;flex-shrink:0}article{max-width:500px;margin:auto;padding:40px}small{color:#9be2d8;text-transform:uppercase;font:bold 11px system-ui;letter-spacing:2px}button,select,input{padding:10px 13px;background:#164051;color:inherit;border:1px solid #ffffff30;border-radius:9px;font:600 14px system-ui;max-width:100%}input[type=checkbox]{accent-color:#ffc864;width:18px;height:18px}button,select{cursor:pointer}button:hover{filter:brightness(1.22)}button:disabled{opacity:.5;cursor:default}.gold{background:#ffd181;color:#142d3a}article input,article button,.wide{width:100%;margin-top:10px;padding:14px}label{margin:7px 0}hr{border:0;border-top:1px solid #ffffff26;margin:14px 0}#map{width:100%;min-width:0;text-align:center}svg{max-height:78vh;width:100%;overflow:visible;filter:drop-shadow(0 10px 9px #001b2a77)}.tile{cursor:pointer}.tile:hover{filter:brightness(1.22)}.pulse{animation:glow 1.6s infinite alternate}@keyframes glow{to{filter:brightness(1.5)}}.still *{animation:none!important}#msg{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);background:#ffe5b6;color:#102b38;padding:12px;border-radius:10px;z-index:4}#msg:empty{display:none}summary{cursor:pointer;color:#a5e4de}p{color:#c6dadd}.hand{display:grid;grid-template-columns:repeat(4,1fr);text-align:center;font-size:12px}.hand b{display:block;font-size:21px}.tag{background:#082431e0;border-radius:20px;padding:7px 16px;display:inline-block}#trade select{width:45%}
+@media(max-width:800px){main{flex-direction:column;justify-content:center;padding:12px}aside{width:100%}svg{max-height:52vh}strong{font-size:19px}article{padding:26px}header button{font-size:12px;padding:8px}}
+</style>
+<div id=sea></div><canvas></canvas><header><strong>⚓ Tidebound</strong><div><button id=motion></button> <button id=invite hidden>Copy invite</button></div></header>
+<main><article><small>Private tables ・ 2–6 players</small><h1>Tidebound</h1><p>Chart a route across the archipelago. Trade with friends, raise cities and race for victory points.</p><form><input id=nick placeholder="Captain’s name" required maxlength=18><button class=gold id=enter>Create private table</button></form></article></main><div id=msg role=status></div>
+<script>
+const $=id=>document.getElementById(id),main=document.querySelector('main'),room=location.hash.slice(1)
+const goods=['Timber','Grain','Stone','Pearls'],colors=['#ff765c','#65c4ff','#ffd249','#ad92ff','#81ffbf','#ff9cc9']
+const scenes=['Coral Reach','Glacier Sound','Cinder Isles','Blossom Bay','Moonfen','Sunstone Oasis']
+let s,selected=-1,a=0,b=1,timer,busy=false,scene=-1,moving=!matchMedia('(prefers-reduced-motion: reduce)').matches
+function notify(t){$('msg').textContent=t;clearTimeout(timer);timer=setTimeout(()=>$('msg').textContent='',3200)}
+$('invite').onclick=async()=>{try{await navigator.clipboard.writeText(location.href);notify('Invite copied')}catch{prompt('Private invite',location.href)}}
+if(room)$('enter').textContent='Join private table'
+document.querySelector('form').onsubmit=e=>{e.preventDefault();act(room?'join':'create',{name:$('nick').value.trim()})}
+async function act(op,data={}){
+ if(busy&&op==='sync')return
+ let prior=s
+ try{
+ if(op!=='sync')busy=true
+ const next=await (await fetch('/game',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({room:s?.room||room,key:s?.key||localStorage.getItem('seat:'+room),op,version:s?.version,...data})})).json()
+ if(next.error){if(op!=='sync'||!s)notify(next.error);return}
+ if(s&&next.version<=s.version)return
+ s=next
+ if(!prior){history.replaceState(null,'','#'+s.room);localStorage.setItem('seat:'+s.room,s.key)}
+ if(op!=='sync'||s.turn!==prior?.turn)selected=-1
+ render()
+ }catch{notify('Connection lost. Retrying…')}finally{if(op!=='sync')busy=false}
+}
+if(room&&localStorage.getItem('seat:'+room))act('sync')
+setInterval(()=>{if(s)act('sync')},1100)
+const canvas=document.querySelector('canvas'),ctx=canvas.getContext('2d')
+function resize(){canvas.width=innerWidth;canvas.height=innerHeight}
+resize();addEventListener('resize',resize)
+function toggle(){document.body.classList.toggle('still',!moving);$('motion').textContent=moving?'Motion on':'Motion off'}
+$('motion').onclick=()=>{moving=!moving;toggle()};toggle()
+function animate(time){
+ requestAnimationFrame(animate)
+ let w=canvas.width,h=canvas.height,t=time/1000,k=Math.max(0,scene)
+ ctx.clearRect(0,0,w,h)
+ if(!moving)return
+ for(let i=1;i<115;i++){
+ let u=t*(.5+i%9/10),x=(i*317+u*[13,10,7,32,5,-48][k]+w*999)%w+Math.sin(u+i)*14,y=(i*191+u*[0,45,-63,41,-9,4][k]+h*999)%h
+ ctx.globalAlpha=.4+.35*Math.sin(u*2+i)
+ ctx.fillStyle=['#a7ffff','#fff','#ff943c','#ffb1ce','#dbff88','#ffd284'][k]
+ ctx.beginPath();ctx.ellipse(x,y,[12,2,1.8,5,2.6,8][k],k===0||k===5?1:2.4,k===3?u:k===2?.4:0,0,7);ctx.fill()
+ }
+}
+requestAnimationFrame(animate)
+function backdrop(k){
+ if(k===scene)return
+ scene=k
+ $('sea').style.background='linear-gradient(#00152932,#00152977),url(worlds.webp) '+[1,50,99][k%3]+'% '+(k<3?1:99)+'% / 307% 207%'
+}
+const pt=t=>[360+87*(t.x+t.y/2),315+75*t.y]
+const hex='0,-49 42,-24 42,24 0,49 -42,24 -42,-24'
+function map(){
+ let svg='<svg viewBox="0 0 720 630" aria-label="Island board">'
+ let palette=['#539e6c','#78a6ae','#96534c','#ae758c','#5a669a','#9a9558'][scene]
+ let icons=['<path fill="#155947" d="M-30 9l10-22 10 22zm10 3L-6-20 7 12z"/><path fill="#adcd72" d="M-13 1l7-21L1 1z"/>','<path stroke="#ffdf76" stroke-width="4" d="M-25 10l5-23m4 23l5-27m5 27l4-22"/>','<path fill="#566575" d="M-34 10l14-23 8 11 8-17L11 10z"/><path fill="#eef4e6" d="M-11-5l7-14 8 15-8-4z"/>','<path fill="#177991" d="M-31 1q16-19 32 0l-12 13h-8z"/><circle cx="-15" cy="0" r="8" fill="#fff7eb"/>']
+ s.tiles.forEach((t,i)=>{
+ const [x,y]=pt(t),c=colors[t.owner],fill=['#5eab72','#dcac50','#95a4b1','#52bcb9'][t.k]
+ svg+='<g transform="translate('+x+' '+y+')" class="tile" onclick="pick('+i+')"><title>'+goods[t.k]+' • Roll '+t.die+'</title><polygon points="'+hex+'" transform="translate(0 5)" fill="#183f48"/><polygon points="'+hex+'" fill="'+palette+'"/><polygon class="'+(s.roll===t.die?'pulse':'')+'" points="'+hex+'" fill="'+fill+'" fill-opacity=".71" stroke="'+(selected===i?'white':c||'#fff4cd88')+'" stroke-width="'+(selected===i?6:c?5:2)+'"/>'+icons[t.k]+'<circle cx="19" cy="-8" r="13" fill="#102e3b"/><text x="19" y="-2" text-anchor="middle" font-size="17" font-weight="bold" fill="white">'+t.die+'</text></g>'
+ })
+ svg+='<g pointer-events="none">'
+ for(let t of s.tiles)if(t.parent!=null){
+ let [x,y]=pt(t),[u,v]=pt(s.tiles[t.parent])
+ svg+='<path d="M'+x+' '+(y+21)+'L'+u+' '+(v+21)+'" stroke="'+colors[t.owner]+'" stroke-width="5" stroke-dasharray="7 3"/>'
+ }
+ for(let t of s.tiles)if(t.level){
+ let [x,y]=pt(t)
+ svg+='<g transform="translate('+x+' '+(y+21)+')"><path d="M-11 9V-4L0-14 11-4V9Z" fill="'+colors[t.owner]+'" stroke="#14303d" stroke-width="3"/><text y="6" text-anchor="middle" font-weight="bold">'+t.level+'</text>'+(t.light?'<circle class="pulse" cx="16" cy="-10" r="6" fill="#fff67c"/>':'')+'</g>'
+ }
+ return svg+'</g></svg>'
+}
+function pick(i){if(s.started){selected=i;render()}}
+function rule(k,name,options){
+ let r=s.rules,disabled=s.i||s.started?' disabled':''
+ return '<label>'+name+(options?'<select '+disabled+' onchange="changeRule(\''+k+'\',+this.value)">'+options.map(v=>'<option value="'+v+'" '+(r[k]===v?'selected':'')+'>'+(k==='scene'?scenes[v]:v)+'</option>').join('')+'</select>':'<input type=checkbox '+disabled+(r[k]?' checked':'')+' onchange="changeRule(\''+k+'\',this.checked)">')+'</label>'
+}
+function changeRule(k,v){act('rules',{rules:{...s.rules,[k]:v}})}
+function btn(title,op,style=''){return '<button class="'+style+'" onclick="act(\''+op+'\',{id:selected,a,b,version:'+s.version+'})">'+title+'</button>'}
+function render(){
+ let r=s.rules,p=s.players[s.i],q=s.players[s.turn],mine=s.turn===s.i,t=s.tiles[selected],o=s.offer
+ backdrop(r.scene);$('invite').hidden=s.started
+ let html='<small>'+scenes[scene]+' ・ '+r.goal+' VP</small><h2>'+(!s.started?'Private lobby':s.winner>=0?s.players[s.winner].name+' wins!':mine?'Your turn':q.name+'’s turn')+'</h2>'
+ html+=s.players.map((u,i)=>'<div class=row><b style="color:'+colors[i]+'">'+(s.started&&s.turn===i?'▸ ':'')+u.name+(s.i===i?' (you)':'')+'</b><span>'+(s.started?(u.bonus?'★ ':'')+u.points+' VP':i?'Ready':'Host')+'</span></div>').join('')+'<hr>'
+ let settings=rule('scene','World',[0,1,2,3,4,5])+rule('goal','Victory points',[8,10,12,15])+rule('stock','Starting stock each',[1,2,3])+rule('rate','Bank cost',[2,3,4])+rule('trade','Player trades')+rule('route','Longest route bonus')+rule('lights','Beacons')
+ if(!s.started)html+='<small>Table rules</small>'+settings+(s.i?'<p>Waiting for the host to start.</p>':s.players.length<2?'<p>Copy the invite to add up to five friends.</p>':btn('Start match','start','gold wide'))
+ else{
+ html+='<div class=hand>'+goods.map((v,j)=>'<div><b>'+p.hand[j]+'</b>'+v+'</div>').join('')+'</div><hr>'
+ if(s.winner<0){
+ html+='<div class=row><span>Tide · '+goods[s.tide]+'</span><b>'+(s.roll?'Roll '+s.roll+' · '+s.moves+' builds':'Awaiting roll')+'</b></div>'
+ if(o)html+='<p>'+q.name+' offers '+goods[o.a]+' for '+goods[o.b]+'</p>'+(mine?'':btn('Accept trade','accept','gold'))
+ if(mine&&!s.roll)html+=btn('Roll for harvest','roll','gold wide')
+ if(mine&&s.roll){
+ if(s.moves)html+=!t?'<p>Select an island to build.</p>':t.owner<0?btn('Settle · 1 timber + 1–2 grain','build','wide gold'):t.owner!==s.i?'<p>Rival island</p>':(t.level===1?btn('City · 2 stone + 1 pearl','city','wide gold'):'')+(r.lights&&!t.light?btn('Beacon · 1 timber, 1 stone, 2 pearls','light','wide'):'')
+ const dropdown=(key,value)=>'<select onchange="'+key+'=+this.value">'+goods.map((v,i)=>'<option value="'+i+'" '+(i===value?'selected':'')+'>'+v+'</option>').join('')+'</select>'
+ html+='<hr><div id=trade class=row>'+dropdown('a',a)+' → '+dropdown('b',b)+'</div><div class=row style="margin-top:8px">'+btn('Bank '+r.rate+' for 1','bank')+(r.trade?btn('Offer 1 for 1','offer'):'')+'</div>'+btn('End turn','end','wide')
+ }
+ }
+ html+='<details><summary>Table rules</summary>'+settings+'</details>'
+ }
+ html+='<details><summary>How to play</summary><p>Roll once. Matching islands pay their owners one resource per level. The active captain also gains the tide resource, which rotates each round.</p><p>Build twice per turn. A settlement scores 1 VP and links to an adjacent holding automatically. Crossing open water costs an extra grain and creates no road. A city adds 1 VP and doubles harvests.</p><p>When enabled, beacons add 1 VP each and the sole longest road of at least four links earns 2 VP. Trades expire when building, banking or ending a turn. First to the target wins.</p></details>'
+ main.innerHTML='<div id=map>'+map()+'<div class=tag>🌲 Timber　🌾 Grain　⛰ Stone　◉ Pearls</div></div><aside>'+html+'</aside>'
+}
+</script></html>
