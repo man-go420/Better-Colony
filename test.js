@@ -1,5 +1,7 @@
 const test=require('node:test'), assert=require('node:assert/strict')
-const {server}=require('./server')
+const {server,dice,board}=require('./server')
+const normalRoll=dice.roll
+dice.roll=()=>3
 test('six seats, scenes, host locks, hidden hands, stale trades and victory',async t=>{
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
  t.after(()=>server.close())
@@ -44,7 +46,7 @@ test('six seats, scenes, host locks, hidden hands, stale trades and victory',asy
  for(let j=2;j<4;j++)while(h[j]>=3){
  s=await go(0,'bank',{a:j,b:h[1]<2*h[0]?1:0});h=s.players[0].hand
  }
- if(h[0]&&h[1]>=2)s=await go(0,'build',{id:s.tiles.findIndex(t=>t.owner<0)})
+ if(h[0]&&h[1]>=2)s=await go(0,'build',{id:s.tiles.findIndex(t=>t.owner<0&&t.k>=0)})
  if(s.winner>=0)break
  await go(0,'end')
  for(let i=1;i<6;i++){await go(i,'roll');await go(i,'end')}
@@ -72,7 +74,7 @@ test('browser script creates a lobby, switches scenes and renders the first turn
  await ctx.act('start')
  await ctx.act('roll')
  assert.match(el('main').innerHTML,/End turn/)
- assert.equal(el('main').innerHTML.match(/class="tile"/g).length,37)
+ assert.equal(el('main').innerHTML.match(/class="tile"/g).length,19)
 })
 
 test('host secret and targeted multi-unit exchange',()=>{
@@ -93,3 +95,110 @@ test('host secret and targeted multi-unit exchange',()=>{
  assert.equal(s.trades.length,1)
  }finally{delete process.env.TABLE_HOST}
 })
+test('random maps have a desert, balanced resources and separated hot numbers',()=>{
+ for(const r of [2,3]){
+ const layouts=new Set()
+ for(let j=0;j<100;j++){
+ const tiles=board(r)
+ layouts.add(JSON.stringify(tiles))
+ assert.equal(tiles.length,r===2?19:37)
+ assert.equal(tiles.filter(t=>t.k===-1&&t.die===null).length,1)
+ const hot=tiles.filter(t=>[6,8].includes(t.die))
+ assert.equal(hot.length,4*(r-1))
+ for(const a of hot)for(const b of hot)if(a!==b)assert.ok(Math.max(Math.abs(a.x-b.x),Math.abs(a.y-b.y),Math.abs(a.x+a.y-b.x-b.y))>1)
+ for(const n of [2,3,4,5,6,8,9,10,11,12])assert.ok(tiles.some(t=>t.die===n))
+ for(let k=0;k<4;k++)assert.ok(tiles.filter(t=>t.k===k).length>=Math.floor((tiles.length-1)/4))
+ }
+ assert.equal(layouts.size,100)
+ }
+})
+test('every two-die total including mandatory seven resolution',()=>{
+ const {play}=require('./server')
+ for(let x=1;x<=6;x++)for(let y=1;y<=6;y++){
+ let seq=[x,y]
+ dice.roll=()=>seq.shift()
+ const a=play({op:'create',name:'A'}),room=a.room
+ const b=play({op:'join',name:'B',room})
+ let s=play({op:'start',room,key:a.key})
+ function send(who,op,extra={}){s=play({room,key:who.key,op,version:s.version,...extra})}
+ send(a,'roll')
+ assert.deepEqual(s.dice,[x,y])
+ assert.equal(s.roll,x+y)
+ if(x+y===7){
+ assert.deepEqual(s.players[0].hand,[2,2,2,2])
+ assert.throws(()=>send(a,'end'))
+ assert.throws(()=>send(a,'discard',{drop:[0,0,0,1]}))
+ send(a,'discard',{drop:[1,1,1,1]})
+ send(b,'discard',{drop:[1,1,1,1]})
+ assert.throws(()=>send(a,'raid',{id:s.robber}))
+ const id=s.tiles.findIndex(t=>t.owner===1)
+ send(a,'raid',{id})
+ assert.equal(s.robber,id)
+ assert.equal(s.players[0].hand.reduce((a,b)=>a+b),5)
+ }else{
+ const h=[3,2,2,2]
+ for(const u of s.tiles)if(u.owner===0&&u.die===x+y)h[u.k]++
+ assert.deepEqual(s.players[0].hand,h)
+ }
+ send(a,'end')
+ }
+ dice.roll=()=>3
+})
+test('remote seat receives live road, house, city, shared dice and chat without polling',{timeout:6000},async t=>{
+ const {play}=require('./server')
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
+ const url='http://127.0.0.1:'+server.address().port
+ const a=play({op:'create',name:'A'}),room=a.room
+ const b=play({op:'join',room,name:'B'})
+ const post=(path,body)=>fetch(url+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
+ const res=await post('/live',{room,key:b.key})
+ const reader=res.body.pipeThrough(new TextDecoderStream()).getReader()
+ t.after(()=>{reader.cancel();server.closeAllConnections();server.close()})
+ let buf=''
+ async function read(){
+ while(!buf.includes('\n'))buf+=(await reader.read()).value
+ const line=buf.slice(0,buf.indexOf('\n'));buf=buf.slice(line.length+1)
+ return JSON.parse(line)
+ }
+ let s=await read()
+ async function send(op,fields={},key=a.key){
+ const reply=await (await post('/game',{room,key,op,version:s.version,...fields})).json()
+ assert.ok(!reply.error,reply.error)
+ s=await read()
+ assert.equal(s.i,1);assert.equal(s.key,b.key);assert.equal(s.players[0].hand,undefined)
+ assert.deepEqual(s.tiles,reply.tiles)
+ assert.deepEqual(s.dice,reply.dice)
+ assert.equal(s.throwId,reply.throwId)
+ }
+ await send('start');await send('roll')
+ let id=s.tiles.findIndex(u=>u.x===1&&u.y===1)
+ await send('road',{id});assert.equal(s.tiles[id].road,0)
+ await send('build',{id});assert.equal(s.tiles[id].level,1)
+ await send('end');await send('roll',{},b.key);await send('end',{},b.key)
+ await send('roll');await send('city',{id});assert.equal(s.tiles[id].level,2)
+ await send('chat',{message:'Hello'});assert.equal(s.chat[0].text,'Hello')
+ dice.roll=normalRoll
+})
+
+test('both animated dice finish with the requested face toward the viewer',()=>{
+ const vm=require('node:vm')
+ const html=require('fs').readFileSync('index.html','utf8')
+ const js=html.slice(html.indexOf('function throwDice'),html.indexOf('function rule('))
+ for(let a=1;a<=6;a++)for(let b=1;b<=6;b++){
+ const cubes=[]
+ function el(){return {style:{},children:[],innerHTML:'',append(...xs){this.children.push(...xs)},animate(frames){if(this.children.length===6)cubes.push([this,frames.at(-1).transform]);return {}}}}
+ const ctx={moving:true,document:{createElement:el,body:{appendChild(){}}},$:id=>id==='map'?{getBoundingClientRect:()=>({width:900,height:600,left:0,top:0})}:null}
+ vm.runInNewContext(js,ctx)
+ ctx.throwDice([a,b],a*100+b)
+ assert.equal(cubes.length,2)
+ cubes.forEach(([cube,end],j)=>{
+ const wanted=[a,b][j],face=cube.children[wanted-1]
+ assert.equal(face.innerHTML.match(/<i /g).length,wanted)
+ for(const axis of ['X','Y']){
+ const angle=str=>+str.split('rotate'+axis+'(')[1].split('deg')[0]
+ assert.ok(Math.abs(angle(end)+angle(face.style.cssText))<10)
+ }
+ })
+ }
+})
+

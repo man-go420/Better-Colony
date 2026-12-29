@@ -2,21 +2,46 @@ const http=require('node:http'), {randomBytes,randomInt}=require('node:crypto')
 const uid=()=>randomBytes(20).toString('hex'),rooms=new Map()
 const check=(ok,msg='Illegal move')=>{if(!ok)throw Error(msg)}
 const near=(a,b)=>Math.max(Math.abs(a.x-b.x),Math.abs(a.y-b.y),Math.abs(a.x+a.y-b.x-b.y))===1
-function board(){
- let tiles=[]
- for(let x=-3;x<=3;x++)for(let y=-3;y<=3;y++)if(Math.abs(x+y)<=3)
- tiles.push({x,y,k:randomInt(4),die:randomInt(1,7),owner:-1,level:0})
+function shuffle(xs){
+ for(let i=xs.length-1;i>0;i--){
+  const j=randomInt(i+1)
+  ;[xs[i],xs[j]]=[xs[j],xs[i]]
+ }
+ return xs
+}
+function board(radius=2){
+ const tiles=[]
+ for(let x=-radius;x<=radius;x++)for(let y=-radius;y<=radius;y++)if(Math.abs(x+y)<=radius)
+  tiles.push({x,y,k:-1,die:null,owner:-1,level:0})
+ const desert=shuffle(tiles.filter(({x,y})=>Math.abs(x)<radius&&Math.abs(y)<radius&&Math.abs(x+y)<radius))[0]
+ const land=tiles.filter(t=>t!==desert)
+ const kinds=shuffle([0,1,2,3])
+ const resources=shuffle(land.map((_,i)=>kinds[i%4]))
+ const numbers=shuffle(Array(radius===2?1:2).fill([2,3,3,4,4,5,5,9,9,10,10,11,11,12]).flat())
+ const red=shuffle(Array(radius===2?1:2).fill([6,6,8,8]).flat())
+ const hot=[]
+ // A single color class in a three-coloring of the hex grid is independent.
+ const groups=[0,1,2].map(n=>land.filter(t=>(t.x-t.y+12)%3===n))
+ for(const t of shuffle([...land]))if(hot.length<red.length&&!hot.some(u=>near(t,u)))hot.push(t)
+ if(hot.length<red.length)hot.splice(0,hot.length,...shuffle(shuffle(groups)[0]).slice(0,red.length))
+ for(const t of land){
+  t.k=resources.pop()
+  t.die=hot.includes(t)?red.pop():numbers.pop()
+ }
  return tiles
 }
+const sum=arr=>arr.reduce((a,b)=>a+b,0)
+const dice={roll:()=>randomInt(1,7)}
+
 function score(s){
  let lengths=s.players.map((p,i)=>{
- let edges=s.tiles.filter(t=>t.owner===i&&t.parent!=null)
+ let edges=s.tiles.filter(t=>(t.owner===i||t.road===i)&&t.parent!=null)
  // Each claim attaches via one road, so the network is a tree.
  function walk(a,prev){
  let next=edges.flatMap(t=>t===a?[s.tiles[t.parent]]:s.tiles[t.parent]===a?[t]:[])
  return Math.max(0,...next.filter(t=>t!==prev).map(t=>1+walk(t,a)))
  }
- return Math.max(...s.tiles.filter(t=>t.owner===i).map(t=>walk(t)))
+ return Math.max(...s.tiles.filter(t=>t.owner===i||t.road===i).map(t=>walk(t)))
  })
  let best=Math.max(...lengths)
  s.players.forEach((p,i)=>{
@@ -26,7 +51,7 @@ function score(s){
  })
  s.winner=s.players.findIndex(p=>p.points>=s.rules.goal)
 }
-function action(s,i,{op,rules,id,a,b,version,give=1,want=1,target=-1}){
+function action(s,i,{op,rules,id,a,b,version,give=1,want=1,target=-1,drop}){
  const p=s.players[i],t=s.tiles[id],r=s.rules
  if(!s.started){
  check(i===0,'Host only')
@@ -38,16 +63,40 @@ function action(s,i,{op,rules,id,a,b,version,give=1,want=1,target=-1}){
  return
  }
  check(op==='start'&&s.players.length>=2,'Need at least two players')
+ const size=s.players.length>4?3:2
+ s.tiles=board(size)
+ s.robber=s.tiles.findIndex(t=>t.k<0)
  s.started=true
  const ports=[[3,0],[0,3],[-3,3],[-3,0],[0,-3],[3,-3]]
  s.players.forEach((q,j)=>{
  q.hand=Array(4).fill(r.stock)
- let [x,y]=ports[Math.floor(j*6/s.players.length)]
+ let [x,y]=ports[Math.floor(j*6/s.players.length)].map(n=>n*size/3)
  Object.assign(s.tiles.find(u=>u.x===x&&u.y===y),{owner:j,level:1})
  })
  return score(s)
  }
  check(s.winner<0&&version===s.version,'Board changed. Try again.')
+ if(s.pending){
+  if(op==='discard'){
+   const n=s.pending[i]
+   check(n&&Array.isArray(drop)&&drop.length===4&&drop.every((v,j)=>Number.isSafeInteger(v)&&v>=0&&v<=p.hand[j])&&sum(drop)===n,'Choose exactly your required discard')
+   drop.forEach((v,j)=>p.hand[j]-=v)
+   s.pending[i]=0
+   return
+  }
+  check(!s.pending.some(Boolean)&&op==='raid'&&i===s.turn,'Resolve the seven first')
+  check(Number.isInteger(id)&&t&&id!==s.robber,'Move to a different tile')
+  const victim=s.players[t.owner]
+  if(victim&&victim!==p&&sum(victim.hand)){
+   let n=randomInt(sum(victim.hand))
+   const j=victim.hand.findIndex(v=>(n-=v)<0)
+   victim.hand[j]--;p.hand[j]++
+  }
+  s.robber=id
+  s.pending=null
+  return
+ }
+
  const receipt=(from,to,a,b,give,want)=>{
   s.trades=[{from,to,a,b,give,want},...(s.trades||[])].slice(0,5)
  }
@@ -77,8 +126,14 @@ function action(s,i,{op,rules,id,a,b,version,give=1,want=1,target=-1}){
  check(i===s.turn,'Wait for your turn')
  if(op==='roll'){
  check(!s.roll)
- s.roll=randomInt(1,7)
- for(let u of s.tiles)if(u.level&&u.die===s.roll)s.players[u.owner].hand[u.k]+=u.level
+ s.throwId=randomInt(1,2147483647)
+ s.dice=[dice.roll(),dice.roll()]
+ s.roll=sum(s.dice)
+ if(s.roll===7){
+  s.pending=s.players.map(u=>sum(u.hand)>7?Math.floor(sum(u.hand)/2):0)
+  return
+ }
+ for(let u of s.tiles)if(u!==s.tiles[s.robber]&&u.level&&u.die===s.roll)s.players[u.owner].hand[u.k]+=u.level
  p.hand[s.tide]++
  return
  }
@@ -108,17 +163,27 @@ function action(s,i,{op,rules,id,a,b,version,give=1,want=1,target=-1}){
  check(cost.every((n,j)=>p.hand[j]>=n),'Insufficient supplies')
  cost.forEach((n,j)=>p.hand[j]-=n)
  }
- if(op==='build'){
- check(t.owner===-1)
- const parent=s.tiles.findIndex(u=>u.owner===i&&near(u,t))
+ if(op==='road'){
+  check(t.owner===-1&&t.k>=0&&t.road==null,'Road requires a free island')
+  const parent=s.tiles.findIndex(u=>(u.owner===i||u.road===i)&&near(u,t))
+  check(parent>=0,'Extend an existing route')
+  pay([1,0,0,0])
+  Object.assign(t,{parent,road:i})
+ }else if(op==='build'){
+ check(t.owner===-1&&t.k>=0,'Choose productive terrain')
+ check(t.road==null||t.road===i,'Another captain has a road here')
+ const parent=t.road===i?t.parent:s.tiles.findIndex(u=>(u.owner===i||u.road===i)&&near(u,t))
  if(parent<0)check(p.hand[1]>=2,'Overseas claim needs two grain')
- pay([1,parent<0?2:1,0,0]);Object.assign(t,{parent:parent<0?null:parent,owner:i,level:1})
+ pay([t.road===i?0:1,parent<0?2:1,0,0]);Object.assign(t,{parent:parent<0?null:parent,owner:i,level:1})
  }else{
  check(t.owner===i)
  if(op==='city'){check(t.level===1);pay([0,0,2,1]);t.level=2}
  else {check(op==='light'&&r.lights&&!t.light);pay([1,0,1,2]);t.light=true}
  }
  s.offer=null;s.moves--;score(s)
+}
+function view(s,i,key){
+ return {...s,i,key,players:s.players.map((p,j)=>i===j?p:{...p,hand:undefined})}
 }
 function play(d){
  let {room,key,name,op}=d
@@ -138,16 +203,32 @@ function play(d){
  key=uid();i=keys.push(key)-1;s.players.push({name})
  }else{
  check(i>=0,'Invalid seat')
- if(op!=='sync')action(s,i,d)
+ if(op==='chat'){
+  check(typeof d.message==='string'&&d.message.trim()&&d.message.length<=160,'Enter up to 160 characters')
+  game.sent??={}
+  check(Date.now()-(game.sent[i]||0)>750,'Please slow down')
+  game.sent[i]=Date.now()
+  s.chat=[...(s.chat||[]),{i,text:d.message.trim(),n:(s.chat?.at(-1)?.n||0)+1}].slice(-40)
+ }else if(op!=='sync')action(s,i,d)
  }
  game.time=Date.now()
- if(op!=='sync')s.version++
- return {...s,i,key,players:s.players.map((p,j)=>i===j?p:{...p,hand:undefined})}
+ if(op!=='sync'&&op!=='chat'){
+  s.version++
+  const items=['timber','grain','stone','pearls']
+  const trade=s.trades?.[0]
+  const event={create:'opened the table',join:'joined',start:'started the match',discard:'discarded supplies',raid:'moved the robber',roll:s.roll===7?'rolled 7 · no production':'rolled '+s.roll+' · tide grants '+items[s.tide],end:'ended their turn',road:'laid a road',build:'founded a settlement',city:'raised a city',light:'lit a beacon',offer:'proposed a trade',pass:'passed',cancel:'withdrew the offer',bank:'traded with the bank',accept:'accepted a trade'}[op]
+  if(event){
+   const detail=['bank','accept'].includes(op)?' · '+trade.give+' '+items[trade.a]+' ⇄ '+trade.want+' '+items[trade.b]:''
+   s.events=[{i,text:event+detail},...(s.events||[])].slice(0,30)
+  }
+ }
+ if(op!=='sync')for(const send of game.listeners||[])send()
+ return view(s,i,key)
 }
 setInterval(()=>{for(let [k,v] of rooms)if(!v.time||Date.now()-v.time>86400000)rooms.delete(k)},60000).unref()
 const server=http.createServer(async(req,res)=>{
  res.setHeader('Cache-Control','no-store')
- if(req.method==='GET'&&['/harbor.webp','/worlds.webp'].includes(req.url)){
+ if(req.method==='GET'&&['/harbor.webp','/worlds.webp','/terrain.webp'].includes(req.url)){
  res.setHeader('Content-Type','image/webp')
  res.setHeader('Cache-Control','public,max-age=3600')
  return require('node:fs').createReadStream(__dirname+req.url).on('error',()=>res.end()).pipe(res)
@@ -158,11 +239,29 @@ const server=http.createServer(async(req,res)=>{
  }
  res.setHeader('Content-Type','application/json')
  try{
- check(req.method==='POST'&&req.url==='/game'&&req.headers['content-type']==='application/json')
+ check(req.method==='POST'&&['/game','/live'].includes(req.url)&&req.headers['content-type']==='application/json')
  let body=''
  for await(const part of req){body+=part;check(body.length<4096)}
- res.end(JSON.stringify(play(JSON.parse(body))))
+ const d=JSON.parse(body)
+ if(req.url==='/live'){
+  const game=rooms.get(d.room)
+  const i=game?.keys.indexOf(d.key)
+  check(i>=0,'Invalid seat')
+  game.listeners??=new Set()
+  check(game.listeners.size<40,'Too many open tabs')
+  res.writeHead(200,{'Content-Type':'application/x-ndjson','Cache-Control':'no-store, no-transform','X-Accel-Buffering':'no'})
+  function send(){
+   if(res.writableLength>262144)return res.destroy()
+   res.write(JSON.stringify(view(game.state,i,d.key))+'\n')
+  }
+  game.listeners.add(send)
+  const timer=setInterval(()=>{if(!rooms.has(d.room))res.end();else res.write('\n')},15000)
+  res.on('close',()=>{clearInterval(timer);game.listeners.delete(send)})
+  send()
+  return
+ }
+ res.end(JSON.stringify(play(d)))
  }catch(e){res.statusCode=400;res.end(JSON.stringify({error:e.message}))}
 })
 if(require.main===module)server.listen(process.env.PORT||3030,process.env.HOST||'127.0.0.1')
-module.exports={server,play}
+module.exports={server,play,dice,board}
