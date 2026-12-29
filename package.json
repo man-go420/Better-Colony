@@ -1,1 +1,1 @@
-{"name":"tidebound","private":true,"version":"0.1.0","scripts":{"start":"node server.js","test":"node --test test.js"},"engines":{"node":">=22"}}
+{"name":"better-colony","private":true,"version":"0.2.0","scripts":{"start":"node server.js","test":"node --test *.test.js test.js"},"engines":{"node":">=22"}}

@@ -1,269 +1,110 @@
-const test=require('node:test'), assert=require('node:assert/strict')
-const {server,dice,board}=require('./server')
-const portrait=Buffer.alloc(64*64*3,94).toString('base64')
-const normalRoll=dice.roll
-dice.roll=()=>3
-test('six seats, scenes, host locks, hidden hands, stale trades and victory',async t=>{
- await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
- t.after(()=>server.close())
- let room,version
- const keys=[]
- async function go(i,op,fields={},reject=false){
- const res=await fetch('http://127.0.0.1:'+server.address().port+'/game',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({op,portrait:op==='join'?portrait:undefined,name:'P'+i,room,key:keys[i],version,...fields})})
- let s=await res.json()
- assert.equal(res.ok,!reject,op+' '+s.error)
- if(!reject){room=s.room;version=s.version;keys[i]=s.key}
+'use strict'
+const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),{inflateSync}=require('node:zlib')
+const {server,dice}=require('./server'),{renderCaptain,encodePortrait}=require('./captain')
+const originalRoll=dice.roll,art=encodePortrait(renderCaptain({gender:'female',hairstyle:'long',eyewear:'aviator'}));let origin
+async function request(path,body){const response=await fetch(origin+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});return {response,data:await response.json()}}
+async function table(count=3){
+ const seats=[],state={room:null,version:0}
+ async function go(i,op,fields={},error){
+ const {response,data}=await request('/game',{room:state.room,key:seats[i]?.key,version:state.version,op,...fields})
+ if(error){assert.equal(response.status,400,op+' should reject');assert.match(data.error,error);return data}
+ assert.equal(response.status,200,op+': '+data.error);assert.equal(data.error,undefined);state.room=data.room;state.version=data.version
+ if(op==='create'||op==='join')seats[i]={key:data.key};return data
+ }
+ for(let i=0;i<count;i++)await go(i,i?'join':'create',{name:'Captain '+i,portrait:art})
+ return {go,seats,state,body:i=>({room:state.room,key:seats[i].key})}
+}
+async function setup(t){
+ const values=[6,6,5,5,4,4,3,3];dice.roll=()=>values.shift()||3
+ let s=await t.go(0,'start'),steps=0;const secondVertices={};assert.equal(s.first,0)
+ while(s.phase.startsWith('setup')){
+ const active=s.turn;s=await t.go(active,'sync')
+ if(s.phase==='setupSettlement'){assert.ok(s.legal.settlements.length);const vertex=s.legal.settlements[0];if(s.players[active].settlements===1)secondVertices[active]=vertex;s=await t.go(active,'settlement',{vertex})}
+ else{assert.ok(s.legal.roads.length);s=await t.go(active,'road',{edge:s.legal.roads[0]})}
+ assert.ok(++steps<=t.seats.length*4)
+ }
+ assert.equal(steps,t.seats.length*4);assert.equal(s.phase,'roll')
+ for(let i=0;i<t.seats.length;i++){
+ const expected={timber:0,brick:0,fiber:0,grain:0,ore:0}
+ for(const id of s.board.vertices[secondVertices[i]].tiles){const k=s.board.tiles[id].resource;if(k!=='barren')expected[k]++}
+ assert.deepEqual((await t.go(i,'sync')).players[i].hand,expected,'starting cards come only from the second settlement')
+ }
+ for(const v of s.board.vertices.filter(v=>v.owner!==null))for(const id of v.edges){const edge=s.board.edges[id],other=edge.vertices.find(n=>n!==v.id);assert.equal(s.board.vertices[other].owner,null,'starting settlements respect the distance rule')}
  return s
- }
- let s=await go(0,'create')
- for(let i=1;i<6;i++)await go(i,'join')
- await go(6,'join',{},true)
- await go(1,'start',{},true)
- for(let scene=0;scene<6;scene++){
- s=await go(0,'rules',{rules:{...s.rules,goal:8,stock:3,scene}})
- assert.equal((await go(3,'sync')).rules.scene,scene)
- }
- s=await go(0,'start')
- assert.equal(s.players[1].hand,undefined)
- await go(0,'rules',{rules:s.rules},true)
- await go(1,'roll',{},true)
- await go(0,'roll')
- await go(0,'offer',{a:0,b:1})
- let stale=version
- await go(0,'cancel')
- await go(0,'offer',{a:0,b:1,target:1,give:2,want:1})
- await go(2,'accept',{},true)
- await go(1,'pass')
- await go(0,'offer',{a:0,b:1,give:-1},true)
- await go(0,'offer',{a:0,b:1,give:9},true)
- await go(0,'offer',{a:1,b:0})
- await go(1,'accept',{version:stale},true)
- s=await go(1,'accept')
- assert.equal(s.players[1].hand[1]>=4,true)
- await go(2,'accept',{},true)
- for(let round=0;round<80;round++){
- s=await go(0,round?'roll':'sync')
- let h=s.players[0].hand
- for(let j=2;j<4;j++)while(h[j]>=3){
- s=await go(0,'bank',{a:j,b:h[1]<2*h[0]?1:0});h=s.players[0].hand
- }
- if(h[0]&&h[1]>=2)s=await go(0,'build',{id:s.tiles.findIndex(t=>t.owner<0&&t.k>=0)})
- if(s.winner>=0)break
- await go(0,'end')
- for(let i=1;i<6;i++){await go(i,'roll');await go(i,'end')}
- }
- assert.equal(s.winner,0)
- await go(0,'end',{},true)
-})
-
-test('browser script creates a lobby, switches scenes and renders the first turn',async()=>{
- const vm=require('node:vm'),{play}=require('./server')
- const elements={}
- const el=id=>elements[id]??={classList:{toggle(){}},style:{},getContext:()=>({})}
- const ctx={document:{getElementById:el,querySelector:el,body:el('body')},location:{hash:''},localStorage:{getItem(){},setItem(){}},history:{replaceState(){}},matchMedia:()=>({}),innerWidth:1200,innerHeight:900,addEventListener(){},setInterval(){},requestAnimationFrame(){},fetch:async(_,d)=>({json:()=>play(JSON.parse(d.body))})}
- vm.runInNewContext(require('fs').readFileSync('index.html','utf8').split('<script>')[1].split('</script>')[0],ctx)
- await ctx.act('create',{name:'Host'})
- const state=()=>vm.runInNewContext('s',ctx)
- assert.match(el('main').innerHTML,/Private lobby/)
- for(let scene=0;scene<6;scene++){
- await ctx.act('rules',{rules:{...state().rules,scene}})
- assert.equal(state().rules.scene,scene)
- assert.match(el('sea').style.background,/worlds.webp/)
- }
- play({room:state().room,op:'join',portrait,name:'Guest'})
- await ctx.act('sync')
- await ctx.act('start')
- await ctx.act('roll')
- assert.match(el('main').innerHTML,/End turn/)
- assert.equal(el('main').innerHTML.match(/class="tile"/g).length,19)
-})
-
-test('host secret and targeted multi-unit exchange',()=>{
- const {play}=require('./server')
- process.env.TABLE_HOST='test-only'
- try{
- assert.throws(()=>play({op:'create',name:'A'}))
- let a=play({op:'create',name:'A',hostKey:'test-only'}),room=a.room
- let b=play({op:'join',portrait,room,name:'B'})
- let s=play({op:'start',room,key:a.key})
- s=play({op:'roll',room,key:a.key,version:s.version})
- const before=s.players[0].hand.slice()
- const guest=play({op:'sync',room,key:b.key}).players[1].hand.slice()
- s=play({op:'offer',room,key:a.key,a:0,b:1,give:2,want:1,target:1,version:s.version})
- s=play({op:'accept',room,key:b.key,version:s.version})
- assert.deepEqual(s.players[1].hand.slice(0,2),[guest[0]+2,guest[1]-1])
- assert.deepEqual(play({op:'sync',room,key:a.key}).players[0].hand.slice(0,2),[before[0]-2,before[1]+1])
- assert.equal(s.trades.length,1)
- }finally{delete process.env.TABLE_HOST}
-})
-test('random maps have a desert, balanced resources and separated hot numbers',()=>{
- for(const r of [2,3]){
- const layouts=new Set()
- for(let j=0;j<100;j++){
- const tiles=board(r)
- layouts.add(JSON.stringify(tiles))
- assert.equal(tiles.length,r===2?19:37)
- assert.equal(tiles.filter(t=>t.k===-1&&t.die===null).length,1)
- const hot=tiles.filter(t=>[6,8].includes(t.die))
- assert.equal(hot.length,4*(r-1))
- for(const a of hot)for(const b of hot)if(a!==b)assert.ok(Math.max(Math.abs(a.x-b.x),Math.abs(a.y-b.y),Math.abs(a.x+a.y-b.x-b.y))>1)
- for(const n of [2,3,4,5,6,8,9,10,11,12])assert.ok(tiles.some(t=>t.die===n))
- for(let k=0;k<4;k++)assert.ok(tiles.filter(t=>t.k===k).length>=Math.floor((tiles.length-1)/4))
- }
- assert.equal(layouts.size,100)
- }
-})
-test('every two-die total including mandatory seven resolution',()=>{
- const {play}=require('./server')
- for(let x=1;x<=6;x++)for(let y=1;y<=6;y++){
- let seq=[x,y]
- dice.roll=()=>seq.shift()
- const a=play({op:'create',name:'A'}),room=a.room
- const b=play({op:'join',portrait,name:'B',room})
- let s=play({op:'start',room,key:a.key})
- function send(who,op,extra={}){s=play({room,key:who.key,op,version:s.version,...extra})}
- send(a,'roll')
- assert.deepEqual(s.dice,[x,y])
- assert.equal(s.roll,x+y)
- if(x+y===7){
- assert.deepEqual(s.players[0].hand,[2,2,2,2])
- assert.throws(()=>send(a,'end'))
- assert.throws(()=>send(a,'discard',{drop:[0,0,0,1]}))
- send(a,'discard',{drop:[1,1,1,1]})
- send(b,'discard',{drop:[1,1,1,1]})
- assert.throws(()=>send(a,'raid',{id:s.robber}))
- const id=s.tiles.findIndex(t=>t.owner===1)
- send(a,'raid',{id})
- assert.equal(s.robber,id)
- assert.equal(s.players[0].hand.reduce((a,b)=>a+b),5)
- }else{
- const h=[3,2,2,2]
- for(const u of s.tiles)if(u.owner===0&&u.die===x+y)h[u.k]++
- assert.deepEqual(s.players[0].hand,h)
- }
- send(a,'end')
- }
- dice.roll=()=>3
-})
-test('remote seat receives live road, house, city, shared dice and chat without polling',{timeout:6000},async t=>{
- const {play}=require('./server')
- await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
- const url='http://127.0.0.1:'+server.address().port
- const a=play({op:'create',name:'A'}),room=a.room
- const b=play({op:'join',portrait,room,name:'B'})
- const post=(path,body)=>fetch(url+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
- const res=await post('/live',{room,key:b.key})
- const reader=res.body.pipeThrough(new TextDecoderStream()).getReader()
- t.after(()=>{reader.cancel();server.closeAllConnections();server.close()})
- let buf=''
- async function read(){
- while(!buf.includes('\n'))buf+=(await reader.read()).value
- const line=buf.slice(0,buf.indexOf('\n'));buf=buf.slice(line.length+1)
- return JSON.parse(line)
- }
- let s=await read()
- async function send(op,fields={},key=a.key){
- const reply=await (await post('/game',{room,key,op,version:s.version,...fields})).json()
- assert.ok(!reply.error,reply.error)
- s=await read()
- assert.equal(s.i,1);assert.equal(s.key,b.key);assert.equal(s.players[0].hand,undefined)
- assert.deepEqual(s.tiles,reply.tiles)
- assert.deepEqual(s.dice,reply.dice)
- assert.equal(s.throwId,reply.throwId)
- }
- await send('start');await send('roll')
- let id=s.tiles.findIndex(u=>u.x===1&&u.y===1)
- await send('road',{id});assert.equal(s.tiles[id].road,0)
- await send('build',{id});assert.equal(s.tiles[id].level,1)
- await send('end');await send('roll',{},b.key);await send('end',{},b.key)
- await send('roll');await send('city',{id});assert.equal(s.tiles[id].level,2)
- await send('chat',{message:'Hello'});assert.equal(s.chat[0].text,'Hello')
- dice.roll=normalRoll
-})
-
-test('both animated dice finish with the requested face toward the viewer',()=>{
- const vm=require('node:vm')
- const html=require('fs').readFileSync('index.html','utf8')
- const js=html.slice(html.indexOf('function throwDice'),html.indexOf('function rule('))
- for(let a=1;a<=6;a++)for(let b=1;b<=6;b++){
- const cubes=[]
- function el(){return {style:{},children:[],innerHTML:'',append(...xs){this.children.push(...xs)},animate(frames){if(this.children.length===6)cubes.push([this,frames.at(-1).transform]);return {}}}}
- const ctx={moving:true,document:{createElement:el,body:{appendChild(){}}},$:id=>id==='map'?{getBoundingClientRect:()=>({width:900,height:600,left:0,top:0})}:null}
- vm.runInNewContext(js,ctx)
- ctx.throwDice([a,b],a*100+b)
- assert.equal(cubes.length,2)
- cubes.forEach(([cube,end],j)=>{
- const wanted=[a,b][j],face=cube.children[wanted-1]
- assert.equal(face.innerHTML.match(/<i /g).length,wanted)
- for(const axis of ['X','Y']){
- const angle=str=>+str.split('rotate'+axis+'(')[1].split('deg')[0]
- assert.ok(Math.abs(angle(end)+angle(face.style.cssText))<10)
- }
+}
+async function openLive(body){
+ const abort=new AbortController(),response=await fetch(origin+'/live',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:abort.signal})
+ assert.equal(response.status,200);assert.match(response.headers.get('content-type'),/ndjson/)
+ const reader=response.body.getReader(),decoder=new TextDecoder();let buffer=''
+ async function next(){const timeout=setTimeout(()=>abort.abort(),3000);try{for(;;){const end=buffer.indexOf('\n');if(end>=0){const line=buffer.slice(0,end);buffer=buffer.slice(end+1);if(line.trim())return JSON.parse(line);continue}const result=await reader.read();assert.equal(result.done,false);buffer+=decoder.decode(result.value,{stream:true})}}finally{clearTimeout(timeout)}}
+ return {next,close:async()=>{abort.abort();await reader.cancel().catch(()=>{})}}
+}
+test('standard CATAN HTTP adapter',async suite=>{
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));origin='http://127.0.0.1:'+server.address().port
+ suite.after(async()=>{dice.roll=originalRoll;server.closeAllConnections();await new Promise(resolve=>server.close(resolve))})
+ await suite.test('private tables authenticate seats, enforce standard player counts, and lock host settings',async()=>{
+ const t=await table(2);await t.go(0,'start',{},/3 to 6/);await t.go(1,'scene',{scene:2},/Host only/);await t.go(0,'scene',{scene:6},/Unknown world/)
+ let s=await t.go(0,'scene',{scene:4});assert.equal(s.scene,4);await t.go(0,'scene',{scene:3,version:s.version-1},/Board changed/)
+ const invalid=await request('/game',{room:t.state.room,key:'wrong',op:'sync'});assert.equal(invalid.response.status,400);assert.match(invalid.data.error,/Invalid seat/)
+ await t.go(2,'join',{name:'captain 0',portrait:art},/unique name/);await t.go(2,'join',{name:'Captain 2',portrait:art});await t.go(3,'join',{name:'Captain 3',portrait:art});await t.go(4,'join',{name:'Captain 4',portrait:art});await t.go(5,'join',{name:'Captain 5',portrait:art});await t.go(6,'join',{name:'Captain 6',portrait:art},/full/);await t.go(1,'start',{},/Host only/)
+ s=await setup(t);assert.equal(s.players.length,6);assert.equal(s.scene,4);assert.ok(s.players.every(p=>p.settlements===2&&p.roads===2&&p.points===2))
+ await t.go(0,'scene',{scene:1},/before the game/);await t.go(0,'start',{},/Host only/);await t.go(6,'join',{name:'Late captain',portrait:art},/already started/)
+ assert.equal((await t.go(0,'sync')).phase,'roll')
  })
- }
+ await suite.test('portraits are required and served as exact metadata-free PNG pixels',async()=>{
+ const invalid=await request('/game',{op:'create',name:'No portrait'});assert.equal(invalid.response.status,400);assert.match(invalid.data.error,/pixel captain/)
+ const t=await table(),s=await t.go(0,'sync'),avatar=s.players[0].avatar;assert.match(avatar,/^[a-f0-9]{40}$/)
+ const response=await fetch(origin+'/portrait/'+avatar),png=Buffer.from(await response.arrayBuffer())
+ assert.equal(response.status,200);assert.equal(response.headers.get('content-type'),'image/png');assert.equal(response.headers.get('cross-origin-resource-policy'),'same-origin');assert.equal(png.subarray(0,8).toString('hex'),'89504e470d0a1a0a')
+ const chunks=[],idat=[];let offset=8
+ while(offset<png.length){const size=png.readUInt32BE(offset),type=png.toString('ascii',offset+4,offset+8),bytes=png.subarray(offset+8,offset+8+size);chunks.push(type);if(type==='IHDR'){assert.equal(bytes.readUInt32BE(0),64);assert.equal(bytes.readUInt32BE(4),64);assert.equal(bytes[9],2)}if(type==='IDAT')idat.push(bytes);offset+=12+size}
+ assert.deepEqual(chunks,['IHDR','IDAT','IEND']);const rows=inflateSync(Buffer.concat(idat)),rgb=Buffer.from(art,'base64');assert.equal(rows.length,64*193)
+ for(let y=0;y<64;y++){assert.equal(rows[y*193],0);assert.deepEqual(rows.subarray(y*193+1,(y+1)*193),rgb.subarray(y*192,(y+1)*192))}
+ assert.equal((await fetch(origin+'/portrait/'+'f'.repeat(40))).status,404)
+ })
+ await suite.test('snake setup, hidden hands, exact production, and turn changes have no tide bonus',async()=>{
+ const t=await table(3),s=await setup(t);assert.equal(s.board.tiles.length,19);assert.equal(s.board.vertices.length,54);assert.equal(s.board.edges.length,72);assert.equal(s.board.ports.length,9);assert.equal(s.deck,undefined);assert.equal(s.setupOrder,undefined);assert.equal(s.developmentRemaining,25)
+ const before=[]
+ for(let i=0;i<3;i++){const v=await t.go(i,'sync');before.push(v.players[i].hand);assert.ok(v.players[i].devCards);for(let j=0;j<3;j++)if(i!==j){assert.equal(v.players[j].hand,undefined);assert.equal(v.players[j].devCards,undefined);assert.ok(Number.isInteger(v.players[j].resourceCount))}assert.equal(v.key,t.seats[i].key);assert.equal(v.i,i);if(i!==s.turn)assert.deepEqual(v.legal,{settlements:[],roads:[],cities:[]})}
+ const total=s.board.tiles.find(tile=>tile.number&&tile.id!==s.board.robber&&tile.vertices.some(v=>s.board.vertices[v].owner!==null)).number
+ const face1=Math.max(1,total-6),face2=total-face1;let rolls=[face1,face2];dice.roll=()=>rolls.shift()
+ await t.go(1,'roll',{},/Wait for your turn/);const rolled=await t.go(0,'roll');assert.deepEqual(rolled.dice,[face1,face2]);assert.equal(rolled.phase,'action')
+ for(let i=0;i<3;i++){const expected={...before[i]};for(const tile of s.board.tiles.filter(tile=>tile.number===total&&tile.id!==s.board.robber))for(const vertex of tile.vertices.map(id=>s.board.vertices[id]))if(vertex.owner===i)expected[tile.resource]+=vertex.building==='city'?2:1;assert.deepEqual((await t.go(i,'sync')).players[i].hand,expected,'only matching adjacent hexes produce cards')}
+ await t.go(0,'roll',{},/Roll once/);const ended=await t.go(0,'end');assert.equal(ended.turn,1);assert.equal(ended.phase,'roll');assert.equal(ended.dice,null);await t.go(0,'end',{},/Wait for your turn/)
+ const heldBefore=[];for(let i=0;i<3;i++)heldBefore.push((await t.go(i,'sync')).players[i].hand)
+ dice.roll=()=>iDice++%2?4:3;let iDice=0
+ let seven=await t.go(1,'roll');assert.deepEqual(seven.dice,[3,4])
+ const discardCount=Object.values(seven.discards).reduce((a,b)=>a+b,0)
+ for(const [seat,n] of Object.entries(seven.discards)){const hand=(await t.go(Number(seat),'sync')).players[seat].hand,drop={};let left=n;for(const [k,count] of Object.entries(hand)){drop[k]=Math.min(count,left);left-=drop[k]}seven=await t.go(Number(seat),'discard',{resources:drop})}
+ assert.equal(seven.phase,'robber');const tile=seven.board.tiles.find(tile=>tile.id!==seven.board.robber),victim=tile.vertices.map(id=>seven.board.vertices[id].owner).find(i=>i!==null&&i!==1&&seven.players[i].resourceCount>0)
+ const moved=await t.go(1,'robber',{tile:tile.id,victim});assert.equal(moved.phase,'action');assert.equal(moved.board.robber,tile.id)
+ const totalBefore=heldBefore.reduce((n,h)=>n+Object.values(h).reduce((a,b)=>a+b,0),0)
+ assert.equal(moved.players.reduce((n,p)=>n+p.resourceCount,0),totalBefore-discardCount,'a seven produces no cards, and robbery only transfers one')
+ dice.roll=originalRoll
+ })
+ await suite.test('live snapshots, chat, stale actions, and reconnect preserve the private seat',async()=>{
+ const t=await table(3);await setup(t);const live=await openLive(t.body(1))
+ try{const initial=await live.next();assert.equal(initial.i,1);assert.equal(initial.key,t.seats[1].key);assert.ok(initial.players[1].hand);assert.equal(initial.players[0].hand,undefined)
+ const changed=await t.go(0,'chat',{message:'Ready to trade!'}),update=await live.next();assert.equal(update.version,changed.version);assert.equal(update.chat.at(-1).text,'Ready to trade!');assert.equal(update.chat.at(-1).i,0)
+ await t.go(0,'chat',{message:'Too fast'},/slow down/);await t.go(2,'chat',{message:'x'.repeat(161)},/160/);await t.go(0,'roll',{version:initial.version},/Board changed/)
+ }finally{await live.close()}
+ const reconnect=await openLive(t.body(1));try{const state=await reconnect.next();assert.equal(state.i,1);assert.equal(state.key,t.seats[1].key);assert.equal(state.chat.at(-1).text,'Ready to trade!');const sync=await t.go(1,'sync');assert.deepEqual(state.players[1].hand,sync.players[1].hand);assert.deepEqual(state.board,sync.board)}finally{await reconnect.close()}
+ const invalid=await request('/live',{room:t.state.room,key:'wrong'});assert.equal(invalid.response.status,400);assert.match(invalid.data.error,/Invalid seat/)
+ })
+ await suite.test('game assets and request boundaries are served correctly',async()=>{
+ for(const [path,type] of [['/','text/html'],['/captain.js','text/javascript'],['/harbor.webp','image/webp'],['/worlds.webp','image/webp'],['/terrain.webp','image/webp']]){const response=await fetch(origin+path);assert.equal(response.status,200,path);assert.ok(response.headers.get('content-type').startsWith(type));assert.equal(response.headers.get('x-content-type-options'),'nosniff');assert.ok((await response.arrayBuffer()).byteLength>0)}
+ if(fs.existsSync('terrain-catan.png')){const response=await fetch(origin+'/terrain-catan.png');assert.equal(response.status,200);assert.equal(response.headers.get('content-type'),'image/png')}
+ assert.equal((await fetch(origin+'/server.js')).status,400);const malformed=await fetch(origin+'/game',{method:'POST',headers:{'Content-Type':'application/json'},body:'{'});assert.equal(malformed.status,400)
+ const oversize=await request('/game',{op:'create',name:'Large',portrait:'x'.repeat(25000)});assert.equal(oversize.response.status,400);assert.match(oversize.data.error,/too large/)
+ })
 })
-test('guest portraits required, stripped to pixels and served as PNG',async t=>{
- await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
- t.after(()=>server.close())
- const url='http://127.0.0.1:'+server.address().port
- const post=async d=>(await fetch(url+'/game',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(d)})).json()
- const host=await post({op:'create',name:'Host'})
- const guest={op:'join',room:host.room,name:'Captain'}
- for(const bad of [undefined,'invalid','!'.repeat(16384)])assert.match((await post({...guest,portrait:bad})).error,/portrait/)
- const joined=await post({...guest,portrait})
- assert.equal(joined.players.length,2)
- assert.ok(!JSON.stringify(joined).includes(portrait))
- const ref=joined.players[1].avatar
- const res=await fetch(url+'/portrait/'+ref)
- assert.equal(res.headers.get('content-type'),'image/png')
- const bytes=Buffer.from(await res.arrayBuffer())
- assert.equal(bytes.readUInt32BE(16),64);assert.equal(bytes.readUInt32BE(20),64)
- const rgb=require('node:zlib').inflateSync(bytes.subarray(41,41+bytes.readUInt32BE(33)))
- assert.equal(rgb.length,193*64)
- assert.equal(rgb[1],94)
- const again=await post({op:'sync',room:host.room,key:joined.key})
- assert.equal(again.players[1].avatar,ref)
-})
-test('local portrait filter uses no external prompts and returns opaque pixel art',()=>{
- const html=require('fs').readFileSync('index.html','utf8')
- assert.doesNotMatch(html,/gemini\.google|chatgpt\.com|copyArt|polishPrompt/)
- const convert=new Function(html.slice(html.indexOf('function pixelate'),html.indexOf('function setupPortrait'))+';return pixelate')()
- const data=Uint8ClampedArray.from({length:16384},(_,i)=>i%256)
- const out=convert(data)
- assert.equal(out.length,data.length)
- assert.notDeepEqual(out,data)
- assert.ok(out.every((v,i)=>i%4!==3||v===255))
-})
-test('rankings tie fairly and keep original player seats',()=>{
- const html=require('fs').readFileSync('index.html','utf8')
- const rank=new Function(html.slice(html.indexOf('function ranking'),html.indexOf('function leaderboard'))+';return ranking')()
- for(const field of ['points','route','cities','deals']){
- const players=[2,4,1,4].map(value=>({[field]:value}))
- assert.deepEqual(rank(players,field).map(r=>[r.rank,r.seat]),[[1,1],[1,3],[3,0],[4,2]])
- assert.equal(players[0][field],2)
- }
-})
-test('both traders score, bank swaps do not, and totals outlast recent receipts',()=>{
- const {play,dice}=require('./server')
- const saved=dice.roll
+
+
+test('host can choose a Better Colony environment and opt in to Supply Relay',async()=>{
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));origin='http://127.0.0.1:'+server.address().port
  try{
- dice.roll=()=>3
- const host=play({op:'create',name:'H'}),room=host.room
- const guest=play({op:'join',name:'G',room,portrait})
- let s=play({op:'start',key:host.key,room})
- function go(op,fields={},key=host.key){s=play({op,room,key,version:s.version,...fields})}
- go('roll')
- for(let i=0;i<6;i++){go('offer',{a:i%2,b:1-i%2});go('accept',{},guest.key)}
- go('bank',{a:0,b:1})
- assert.deepEqual(s.players.map(p=>p.deals),[6,6])
- assert.equal(s.trades.length,5)
- assert.equal(s.players[0].cities,0)
- go('city',{id:s.tiles.findIndex(t=>t.owner===0)})
- assert.equal(s.players[0].cities,1)
- }finally{dice.roll=saved}
-})
-test('host can optionally preview and submit a portrait',()=>{
- const {play}=require('./server')
- assert.equal(play({op:'create',name:'Host'}).players[0].avatar,null)
- assert.match(play({op:'create',name:'Host',portrait}).players[0].avatar,/^[a-f0-9]{40}$/)
+ const t=await table(3);await t.go(0,'start',{environment:'constructor'},/Unknown environment/);await t.go(0,'start',{supplyRelay:'false'},/Invalid Supply Relay/);await t.go(1,'start',{environment:'space',supplyRelay:true},/Host only/);
+ const s=await t.go(0,'start',{environment:'space',supplyRelay:true});assert.equal(s.environment,'space');assert.equal(s.supplyRelayEnabled,true);assert.equal(s.relayLabel,'Spaceport Bounties');assert.ok(Number.isInteger(s.litRelayPlayer));
+ const guest=await t.go(1,'sync');assert.equal(guest.environment,s.environment);assert.equal(guest.litRelayPlayer,s.litRelayPlayer);
+ }finally{server.closeAllConnections();await new Promise(resolve=>server.close(resolve))}
 })
