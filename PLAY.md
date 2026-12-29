@@ -19,3 +19,13 @@ Rooms live in memory and expire after 24 idle hours or a server restart. No bots
 ## Art and review
 
 Gemini generated harbor.webp and worlds.webp and reviewed the trade acceptance excerpt. The six paintings form a 3 by 2 atlas. The client draws the animated weather, game pieces and board. Motion respects reduced-motion preferences and can be toggled per browser.
+ 
+## Hosting a game night from Windows
+
+Run Host.cmd instead of Play.cmd. It downloads the portable Cloudflare tunnel executable from the official GitHub release, verifies its published SHA-256 digest and checks that the temporary HTTPS address serves the game. Internet access to GitHub and Cloudflare is required. No permanent service is installed.
+
+Keep the console address private. Use Copy invite after entering your name. Anyone with the invitation may join an available seat. The temporary server address exposes the game page, but opening new tables requires the host key. Leave the PC awake and the console running. Ctrl+C ends all games.
+
+## Trading
+
+After rolling, offer 1–9 units for 1–9 of a different resource. Choose everyone or one recipient. Terms are visible to the table. The first eligible acceptance settles the exchange. Pass removes your eligibility for that offer. Cancel before changing terms. Bank exchanges always use the displayed house rate for one unit.

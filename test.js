@@ -27,6 +27,12 @@ test('six seats, scenes, host locks, hidden hands, stale trades and victory',asy
  await go(0,'roll')
  await go(0,'offer',{a:0,b:1})
  let stale=version
+ await go(0,'cancel')
+ await go(0,'offer',{a:0,b:1,target:1,give:2,want:1})
+ await go(2,'accept',{},true)
+ await go(1,'pass')
+ await go(0,'offer',{a:0,b:1,give:-1},true)
+ await go(0,'offer',{a:0,b:1,give:9},true)
  await go(0,'offer',{a:1,b:0})
  await go(1,'accept',{version:stale},true)
  s=await go(1,'accept')
@@ -69,3 +75,21 @@ test('browser script creates a lobby, switches scenes and renders the first turn
  assert.equal(el('main').innerHTML.match(/class="tile"/g).length,37)
 })
 
+test('host secret and targeted multi-unit exchange',()=>{
+ const {play}=require('./server')
+ process.env.TABLE_HOST='test-only'
+ try{
+ assert.throws(()=>play({op:'create',name:'A'}))
+ let a=play({op:'create',name:'A',hostKey:'test-only'}),room=a.room
+ let b=play({op:'join',room,name:'B'})
+ let s=play({op:'start',room,key:a.key})
+ s=play({op:'roll',room,key:a.key,version:s.version})
+ const before=s.players[0].hand.slice()
+ const guest=play({op:'sync',room,key:b.key}).players[1].hand.slice()
+ s=play({op:'offer',room,key:a.key,a:0,b:1,give:2,want:1,target:1,version:s.version})
+ s=play({op:'accept',room,key:b.key,version:s.version})
+ assert.deepEqual(s.players[1].hand.slice(0,2),[guest[0]+2,guest[1]-1])
+ assert.deepEqual(play({op:'sync',room,key:a.key}).players[0].hand.slice(0,2),[before[0]-2,before[1]+1])
+ assert.equal(s.trades.length,1)
+ }finally{delete process.env.TABLE_HOST}
+})

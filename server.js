@@ -26,7 +26,7 @@ function score(s){
  })
  s.winner=s.players.findIndex(p=>p.points>=s.rules.goal)
 }
-function action(s,i,{op,rules,id,a,b,version}){
+function action(s,i,{op,rules,id,a,b,version,give=1,want=1,target=-1}){
  const p=s.players[i],t=s.tiles[id],r=s.rules
  if(!s.started){
  check(i===0,'Host only')
@@ -48,14 +48,31 @@ function action(s,i,{op,rules,id,a,b,version}){
  return score(s)
  }
  check(s.winner<0&&version===s.version,'Board changed. Try again.')
- if(op==='accept'){
- const o=s.offer
- check(o&&i!==s.turn&&p.hand[o.b]>0)
- let q=s.players[s.turn]
- check(q.hand[o.a]>0)
- q.hand[o.a]--;p.hand[o.a]++;q.hand[o.b]++;p.hand[o.b]--
- s.offer=null
- return
+ const receipt=(from,to,a,b,give,want)=>{
+  s.trades=[{from,to,a,b,give,want},...(s.trades||[])].slice(0,5)
+ }
+ if(op==='cancel'){
+  check(i===s.turn&&s.offer,'No open offer')
+  s.offer=null
+  return
+ }
+ if(op==='accept'||op==='pass'){
+  const o=s.offer
+  check(o&&i!==s.turn&&(o.target===-1||o.target===i)&&!o.passed.includes(i),'Offer unavailable')
+  if(op==='pass'){
+   o.passed.push(i)
+   if(o.target!==-1||o.passed.length===s.players.length-1)s.offer=null
+   return
+  }
+  const q=s.players[s.turn]
+  check(q.hand[o.a]>=o.give&&p.hand[o.b]>=o.want,'Insufficient supplies')
+  q.hand[o.a]-=o.give
+  p.hand[o.a]+=o.give
+  q.hand[o.b]+=o.want
+  p.hand[o.b]-=o.want
+  receipt(s.turn,i,o.a,o.b,o.give,o.want)
+  s.offer=null
+  return
  }
  check(i===s.turn,'Wait for your turn')
  if(op==='roll'){
@@ -74,8 +91,16 @@ function action(s,i,{op,rules,id,a,b,version}){
  }
  if(op==='offer'||op==='bank'){
  check([a,b].every(n=>[0,1,2,3].includes(n))&&a!==b)
- if(op==='offer'){check(r.trade&&p.hand[a]);s.offer={a,b};return}
- check(p.hand[a]>=r.rate)
+ if(op==='offer'){
+  check(r.trade&&!s.offer,'Cancel the current offer first')
+  check([give,want].every(n=>Number.isInteger(n)&&n>=1&&n<=9),'Choose 1–9 units')
+  check(Number.isInteger(target)&&target>=-1&&target<s.players.length&&target!==i)
+  check(p.hand[a]>=give,'Insufficient supplies')
+  s.offer={a,b,give,want,target,passed:[]}
+  return
+ }
+ check(p.hand[a]>=r.rate,'Insufficient supplies')
+ receipt(s.turn,-1,a,b,r.rate,1)
  p.hand[a]-=r.rate;p.hand[b]++;s.offer=null;return
  }
  check(Number.isInteger(id)&&t&&s.moves)
@@ -98,6 +123,7 @@ function action(s,i,{op,rules,id,a,b,version}){
 function play(d){
  let {room,key,name,op}=d
  if(op==='create'){
+ if(process.env.TABLE_HOST)check(d.hostKey===process.env.TABLE_HOST,'Open the host link or use a friend invite')
  check(typeof name==='string'&&/^[a-zA-Z0-9 _-]{1,18}$/.test(name)&&name.trim(),'Enter a name')
  check(rooms.size<500)
  room=uid()
@@ -140,5 +166,3 @@ const server=http.createServer(async(req,res)=>{
 })
 if(require.main===module)server.listen(process.env.PORT||3030,process.env.HOST||'127.0.0.1')
 module.exports={server,play}
-
-
