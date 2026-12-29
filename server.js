@@ -242,7 +242,7 @@ function applySettings(game, d) {
 }
 
 function resetTurnClock(game) {
-  if (!game.state || game.state.winner !== null || !(game.turnTimer > 0)) { game.turnEndsAt = null; return }
+  if (!game.state || game.state.phase === 'finished' || !(game.turnTimer > 0)) { game.turnEndsAt = null; return }
   game.turnEndsAt = Date.now() + game.turnTimer * 1000
 }
 
@@ -374,7 +374,7 @@ function play(d) {
         check(game.state, 'Start the game first')
         const prevTurn = game.state.turn, prevPhase = game.state.phase
         engine.act(game.state, i, d)
-        if (game.state.winner !== null || game.state.turn !== prevTurn || (prevPhase === 'setupRoad' && game.state.phase === 'roll')) {
+        if (game.state.phase === 'finished' || game.state.turn !== prevTurn || (prevPhase === 'setupRoad' && game.state.phase === 'roll')) {
           resetTurnClock(game)
         }
       }
@@ -393,7 +393,7 @@ setInterval(() => {
   for (const [key, g] of rooms) {
     const limit = g.state ? GAME_TTL_MS : LOBBY_IDLE_MS
     if (now - g.time > limit) { rooms.delete(key); changed = true; continue }
-    if (g.state?.bj && g.turnEndsAt && now >= g.turnEndsAt) {
+    if (g.state?.bj?.status === 'playing' && g.turnEndsAt && now >= g.turnEndsAt) {
       try {
         engine.act(g.state, g.state.bj.player, { op: 'bjForfeit' })
         g.version++; g.time = now; changed = true

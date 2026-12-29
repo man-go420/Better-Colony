@@ -240,7 +240,7 @@ function canRoad(g, i, id, setup = false) {
   })
 }
 function legal(g, i) {
-  if (g.turn !== i || g.winner !== null) return { settlements: [], roads: [], cities: [] }
+  if (g.turn !== i || g.phase === 'finished' || g.winner !== null) return { settlements: [], roads: [], cities: [] }
   return {
     settlements: ['setupSettlement', 'action'].includes(g.phase) ? g.board.vertices.filter(v => canSettle(g, i, v.id, g.phase === 'setupSettlement')).map(v => v.id) : [],
     roads: ['setupRoad', 'action', 'freeRoads'].includes(g.phase) ? g.board.edges.filter(e => canRoad(g, i, e.id, g.phase === 'setupRoad')).map(e => e.id) : [],
@@ -294,10 +294,23 @@ function bonusHolder(values, holder, threshold) {
   return leaders.length === 1 ? leaders[0] : null
 }
 
-function score(g) {
+// Once every point source is exhausted, further rolls cannot change the result.
+function noScoringMoves(g) {
+  if (g.deck.length || g.crownHolder !== null) return false
+  return g.players.every((p, i) => {
+    if (p.points + p.devCards.filter(c => c.type === 'victoryPoint').length >= g.options.victoryPoints) return false
+    if (p.devCards.some(c => c.type === 'knight')) return false
+    if (p.cities < 4 && p.settlements) return false
+    if (p.roads < 15 && g.board.edges.some(e => canRoad(g, i, e.id))) return false
+    return !g.board.vertices.some(v => canSettle(g, i, v.id))
+  })
+}
+
+function score(g, op, actor) {
+  const full = !op || op === 'cancel' || op === 'settlement'
   g.players.forEach((p, i) => {
-    p.route = routeLength(g, i)
-    p.harborPoints = harborPointsOf(g, i)
+    if (full || (op === 'road' && i === actor)) p.route = routeLength(g, i)
+    if (full || (op === 'city' && i === actor)) p.harborPoints = harborPointsOf(g, i)
   })
   g.longestRoad = bonusHolder(g.players.map(p => p.route), g.longestRoad, 5)
   g.largestArmy = bonusHolder(g.players.map(p => p.knights), g.largestArmy, 3)
@@ -317,7 +330,7 @@ function score(g) {
   const totalVP = p.points + hidden
 
   if (g.options.kingOfTheHill) {
-    if (g.crownHolder === g.turn && totalVP >= target && g.phase === 'roll') {
+    if (g.crownHolder === g.turn && totalVP >= target && g.phase === 'roll' && op === 'end') {
       g.winner = g.turn; g.phase = 'finished'; g.offer = null
       g.log.push(`${p.name} held the crown and wins with ${totalVP} VP!`)
     } else if (g.crownHolder !== null) {
@@ -326,7 +339,8 @@ function score(g) {
         g.log.push(`${ch.name} lost the crown!`)
         g.crownHolder = null
       }
-    } else if (totalVP >= target) {
+    }
+    if (g.winner === null && g.crownHolder === null && totalVP >= target) {
       g.crownHolder = g.turn
       g.log.push(`${p.name} claimed the crown! Hold ${target} VP back to your next turn to win.`)
     }
@@ -349,7 +363,7 @@ function produce(g, total, isHardway = false) {
         if (v.owner !== null) {
           let qty = v.building === 'city' ? 2 : 1
           if (pointHit) qty += 1
-          if (isHardway && g.options.crapsHardways) qty += 1
+          if (isHardway && g.options.crapsHardways && [4, 6, 8, 10].includes(total)) qty += 1
           claims[v.owner] += qty
         }
       }
@@ -423,10 +437,11 @@ function resume(g) { g.phase = g.resumePhase || 'action'; delete g.resumePhase }
 function execute(g, i, c) {
   check(Number.isInteger(i) && g.players[i], 'Unknown player')
   check(c && typeof c.op === 'string', 'Choose an action')
-  check(g.winner === null, 'The game has finished')
+  check(g.winner === null && g.phase !== 'finished', 'The game has finished')
   const p = g.players[i], op = c.op
 
   // Out-of-turn ops
+  if (g.bj?.status === 'playing') check(['bjAction', 'bjForfeit'].includes(op), 'Finish the active Blackjack hand first')
   if (op === 'crapsBet') {
     check(g.options.crapsPassLine && g.crapsPoint !== null, 'No active Craps Point to bet on')
     check(['pass', 'dontPass'].includes(c.side), 'Pick Pass or Don’t Pass')
@@ -525,7 +540,7 @@ function execute(g, i, c) {
 
   // Personal Reroll
   if (op === 'reroll') {
-    check(g.options.personalReroll && p.rerolls > 0 && g.canReroll, 'No reroll available')
+    check(g.phase === 'action' && g.options.personalReroll && p.rerolls > 0 && g.canReroll, 'No reroll available')
     p.rerolls--
     g.canReroll = false
     g.dice = [dice.roll(), dice.roll()]
@@ -608,6 +623,7 @@ function execute(g, i, c) {
   if (op === 'bjAction') {
     check(g.bj && g.bj.player === i && g.bj.status === 'playing', 'No active Blackjack hand')
     const bj = g.bj, hand = bj.playerHands[bj.handIdx], wager = bj.wagers[bj.handIdx]
+    check(['hit', 'stand', 'split', 'double'].includes(c.move), 'Invalid Blackjack move')
     if (c.move === 'hit') {
       hand.push(bj.deck.pop())
       if (bjValue(hand) >= 21) advanceBjHand(g)
@@ -745,7 +761,7 @@ function execute(g, i, c) {
   }
   if (op === 'cancel') { g.offer = null; return }
   if (op === 'end') {
-    g.offer = null; g.canReroll = false; g.bj = null; g.turnNumber++; g.devPlayed = false
+    g.duel = null; g.offer = null; g.canReroll = false; g.bj = null; g.turnNumber++; g.devPlayed = false
     if (g.paired && !g.partnerTurn) {
       g.partnerTurn = true
       g.turn = (g.mainPlayer + 3) % g.players.length
@@ -757,7 +773,7 @@ function execute(g, i, c) {
       g.phase = 'roll'
       g.dice = null
       if (g.players[g.mainPlayer].bjCooldown > 0) g.players[g.mainPlayer].bjCooldown--
-      g.pacts = g.pacts.map(pc => ({ ...pc, roundsLeft: pc.roundsLeft - 1 })).filter(pc => pc.roundsLeft > 0)
+      if (g.pacts.length) g.pacts = g.pacts.map(pc => pc.a === g.mainPlayer ? { ...pc, roundsLeft: pc.roundsLeft - 1 } : pc).filter(pc => pc.roundsLeft > 0)
       advanceRelayBeacon(g)
     }
     return
@@ -777,6 +793,8 @@ function settleBj(g, natural) {
     while (bjValue(bj.dealerCards) < 17) bj.dealerCards.push(bj.deck.pop())
   }
   const dVal = bjValue(bj.dealerCards)
+  // Return stakes from the bank before settling, including both split hands.
+  for (const wager of bj.wagers) transfer(g.bank, p.hand, wager)
   const summaries = []
   bj.playerHands.forEach((hand, idx) => {
     const pVal = bjValue(hand), wager = bj.wagers[idx]
@@ -786,7 +804,7 @@ function settleBj(g, natural) {
         if (!wager[r]) continue
         const bonus = Math.min(wager[r] * 2, g.bank[r])
         g.bank[r] -= bonus
-        p.hand[r] += wager[r] + bonus
+        p.hand[r] += bonus
       }
       summaries.push('BLACKJACK! 2× Payout!')
     } else if (pVal <= 21 && (dVal > 21 || pVal > dVal)) {
@@ -794,13 +812,13 @@ function settleBj(g, natural) {
         if (!wager[r]) continue
         const bonus = Math.min(wager[r], g.bank[r])
         g.bank[r] -= bonus
-        p.hand[r] += wager[r] + bonus
+        p.hand[r] += bonus
       }
       summaries.push(`Win (${pVal} vs ${dVal})`)
     } else if (pVal <= 21 && pVal === dVal) {
-      for (const r of resources) { if (wager[r]) p.hand[r] += wager[r] }
       summaries.push(`Push (${pVal})`)
     } else {
+      transfer(p.hand, g.bank, wager)
       summaries.push(pVal > 21 ? `Bust (${pVal})` : `Lose (${pVal} vs ${dVal})`)
     }
   })
@@ -809,10 +827,22 @@ function settleBj(g, natural) {
   g.log.push(`Blackjack (${p.name}): ${bj.result}`)
 }
 
+// Simulations own their state and stop on any error. Live games use act for rollback.
+function step(game, player, command) {
+  execute(game, player, command)
+  if (['road', 'city', 'settlement', 'buyDev', 'playDev', 'end', 'cancel'].includes(command.op)) {
+    score(game, command.op, player)
+    if (command.op === 'end' && game.winner === null && noScoringMoves(game)) {
+      game.phase = 'finished'
+      game.draw = true
+      game.log.push('Draw: no player has a remaining way to score.')
+    }
+  }
+}
+
 function act(game, player, command) {
   const next = structuredClone(game)
-  execute(next, player, command)
-  score(next)
+  step(next, player, command)
   Object.assign(game, next)
   return game
 }
@@ -831,7 +861,7 @@ function view(game, player) {
     p.resourceCount = sum(p.hand)
     p.devCount = p.devCards.length
     p.totalPoints = p.points + (i === player || game.winner !== null ? p.devCards.filter(c => c.type === 'victoryPoint').length : 0)
-    if (i !== player && game.winner === null) { delete p.hand; delete p.devCards }
+    if (i !== player && game.winner === null && !game.draw) { delete p.hand; delete p.devCards }
   })
   const env = MAP_ENVIRONMENTS[game.options?.environment] || MAP_ENVIRONMENTS.sea
   out.environment = env.id
@@ -846,7 +876,7 @@ function view(game, player) {
 }
 
 module.exports = {
-  createGame, act, view, resources, BARREN, HUD_RESOURCE_LABELS,
+  createGame, act, step, tradeRate, view, resources, BARREN, HUD_RESOURCE_LABELS,
   MAP_ENVIRONMENTS, OPTIONAL_RULES, TEAM_COLORS, normalizeRules,
   getTileTooltip, selectLitRelayPlayer, costs, dice, legal, routeLength,
 }

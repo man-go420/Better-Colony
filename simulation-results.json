@@ -1,0 +1,254 @@
+{
+  "keys": [
+    "supplyRelay",
+    "dryStreakTokens",
+    "harbormaster",
+    "twinHorizons",
+    "kingOfTheHill",
+    "personalReroll",
+    "crapsPoint",
+    "crapsHardways",
+    "crapsPassLine",
+    "harborBlackjack",
+    "highLow",
+    "diceDuel",
+    "pairedAlliances",
+    "tradePact",
+    "bountySplit"
+  ],
+  "targets": [
+    8,
+    10,
+    12
+  ],
+  "completedGames": 221229,
+  "wins": 221184,
+  "planned": 221184,
+  "finished": 221184,
+  "elapsedSeconds": 114.944,
+  "groups": {
+    "3 players 8 VP": 12288,
+    "3 players 10 VP": 12288,
+    "3 players 12 VP": 12288,
+    "4 players 8 VP": 24576,
+    "4 players 10 VP": 24576,
+    "4 players 12 VP": 24576,
+    "5 players 8 VP": 12288,
+    "5 players 10 VP": 12288,
+    "5 players 12 VP": 12288,
+    "6 players 8 VP": 24576,
+    "6 players 10 VP": 24576,
+    "6 players 12 VP": 24576
+  },
+  "stats": {
+    "settlement": 4309799,
+    "road": 9445129,
+    "roll": 15418961,
+    "buyDev": 4897628,
+    "end": 22771887,
+    "robber": 5327277,
+    "playDev": 3861905,
+    "city": 1483502,
+    "bank": 9242802,
+    "discard": 1268586,
+    "spendTokens": 3244805,
+    "reroll": 516214,
+    "crapsBet": 73746,
+    "bjStart": 110608,
+    "stand": 66215,
+    "bjAction": 136355,
+    "bjClose": 110608,
+    "double": 22666,
+    "hit": 43322,
+    "split": 4152,
+    "highLow": 110608,
+    "diceDuel": 110615,
+    "acceptDuel": 110615,
+    "tradePact": 110610,
+    "offer": 110610,
+    "accept": 110610
+  },
+  "draws": [
+    {
+      "id": 360657,
+      "attempt": 0
+    },
+    {
+      "id": 361162,
+      "attempt": 0
+    },
+    {
+      "id": 361635,
+      "attempt": 0
+    },
+    {
+      "id": 362577,
+      "attempt": 0
+    },
+    {
+      "id": 362703,
+      "attempt": 0
+    },
+    {
+      "id": 363529,
+      "attempt": 0
+    },
+    {
+      "id": 363561,
+      "attempt": 0
+    },
+    {
+      "id": 166955,
+      "attempt": 0
+    },
+    {
+      "id": 364505,
+      "attempt": 0
+    },
+    {
+      "id": 364890,
+      "attempt": 0
+    },
+    {
+      "id": 365794,
+      "attempt": 0
+    },
+    {
+      "id": 169975,
+      "attempt": 0
+    },
+    {
+      "id": 366691,
+      "attempt": 0
+    },
+    {
+      "id": 366921,
+      "attempt": 0
+    },
+    {
+      "id": 367469,
+      "attempt": 0
+    },
+    {
+      "id": 171226,
+      "attempt": 0
+    },
+    {
+      "id": 171875,
+      "attempt": 0
+    },
+    {
+      "id": 368688,
+      "attempt": 0
+    },
+    {
+      "id": 368977,
+      "attempt": 0
+    },
+    {
+      "id": 371210,
+      "attempt": 0
+    },
+    {
+      "id": 371962,
+      "attempt": 0
+    },
+    {
+      "id": 373198,
+      "attempt": 0
+    },
+    {
+      "id": 374632,
+      "attempt": 0
+    },
+    {
+      "id": 375152,
+      "attempt": 0
+    },
+    {
+      "id": 375945,
+      "attempt": 0
+    },
+    {
+      "id": 376904,
+      "attempt": 0
+    },
+    {
+      "id": 377334,
+      "attempt": 0
+    },
+    {
+      "id": 378074,
+      "attempt": 0
+    },
+    {
+      "id": 379504,
+      "attempt": 0
+    },
+    {
+      "id": 380362,
+      "attempt": 0
+    },
+    {
+      "id": 381043,
+      "attempt": 0
+    },
+    {
+      "id": 381658,
+      "attempt": 0
+    },
+    {
+      "id": 381921,
+      "attempt": 0
+    },
+    {
+      "id": 383208,
+      "attempt": 0
+    },
+    {
+      "id": 383826,
+      "attempt": 0
+    },
+    {
+      "id": 385482,
+      "attempt": 0
+    },
+    {
+      "id": 385530,
+      "attempt": 0
+    },
+    {
+      "id": 385988,
+      "attempt": 0
+    },
+    {
+      "id": 387151,
+      "attempt": 0
+    },
+    {
+      "id": 387594,
+      "attempt": 0
+    },
+    {
+      "id": 387962,
+      "attempt": 0
+    },
+    {
+      "id": 388248,
+      "attempt": 0
+    },
+    {
+      "id": 389242,
+      "attempt": 0
+    },
+    {
+      "id": 389851,
+      "attempt": 0
+    },
+    {
+      "id": 194295,
+      "attempt": 0
+    }
+  ],
+  "errors": []
+}

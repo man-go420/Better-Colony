@@ -533,7 +533,7 @@ function renderBjPopup(g){
  }
  const fx=bj.status==='playing'?0:bj.result?.includes('BLACKJACK')?1:2
  return '<div class="bj-pop"><span class="bj-fx">'+sprite('blackjack-vfx',0,fx*277,312,277,96,4)+'</span>'+
-  '<div class="row"><small>Harbor Blackjack · 3:2</small><small>Natural 21 = 2×</small></div>'+
+  '<div class="row"><small>Harbor Blackjack</small><small>Natural 21 = 2×</small></div>'+
   '<div><div class="sub" style="text-align:center">Dealer</div><div class="bj-hand">'+bj.dealerCards.map(cardHtml).join('')+'</div></div>'+
   '<div><div class="sub" style="text-align:center">Your hand'+(bj.playerHands.length>1?' ('+(bj.handIdx+1)+'/'+bj.playerHands.length+')':'')+'</div><div class="bj-hand">'+(bj.playerHands[bj.handIdx]||[]).map(cardHtml).join('')+'</div></div>'+
   (bj.status==='playing'
@@ -543,9 +543,10 @@ function renderBjPopup(g){
 }
 
 function panels(g){
+ if(g.phase==='finished')return ''
  const me=s.i,p=g.players?.[me]||s.players[me],mine=g.turn===me,phase=g.phase;let html=''
  if(phase==='discard'&&(g.discards?.[me]||0)){html='<small>Rolled seven</small><h2>Discard '+g.discards[me]+' cards</h2><p>Choose half your resources, rounded down.</p>'+resourceFields('drop',drop)+'<button class="gold wide" onclick="send(\'discard\',{resources:drop})">Discard selected resources</button>'}
- else if(mine&&phase==='robber'){html='<small>Move the robber</small><p>Select a different terrain hex.</p>';if(selected?.kind==='tile'&&selected.id!==g.board.robber){const t=g.board.tiles[selected.id],owners=[...new Set(t.vertices.map(id=>g.board.vertices[id].owner).filter(i=>i!=null&&i!==me))];html+='<label>Steal from<select onchange="victim=this.value"><option value="">Choose player</option>'+owners.map(i=>'<option value="'+i+'" '+(String(i)===victim?'selected':'')+'>'+esc(s.players[i].name)+'</option>').join('')+'</select></label><button class="gold wide" onclick="send(\'robber\',{tile:'+selected.id+',...(victim!==\'\'?{victim:+victim}:{})})">Move robber here</button>'}}
+ else if(mine&&phase==='robber'){html='<small>Move the robber</small><p>Select a different terrain hex.</p>';if(selected?.kind==='tile'&&selected.id!==g.board.robber){const t=g.board.tiles[selected.id],owners=[...new Set(t.vertices.map(id=>g.board.vertices[id].owner).filter(i=>i!=null&&i!==me&&g.players[i].resourceCount>0&&!(g.options?.pairedAlliances&&g.players[i].team===p.team)&&!g.pacts?.some(pc=>pc.a===me&&pc.b===i||pc.a===i&&pc.b===me)))];html+='<label>Steal from<select onchange="victim=this.value"><option value="">Choose player</option>'+owners.map(i=>'<option value="'+i+'" '+(String(i)===victim?'selected':'')+'>'+esc(s.players[i].name)+'</option>').join('')+'</select></label><button class="gold wide" onclick="send(\'robber\',{tile:'+selected.id+',...(victim!==\'\'?{victim:+victim}:{})})">Move robber here</button>'}}
  else if(mine&&selected){if(selected.kind==='edge'){const legal=g.legal?.roads?.includes(selected.id);html='<small>Road edge '+selected.id+'</small><p>'+(['setupRoad','freeRoads'].includes(phase)?'Place your free road.':'Road · 1 Timber + 1 Brick')+'</p>'+(legal?button('Build road','road',{edge:selected.id},'gold wide'):'<p>This edge is unavailable.</p>')}
  if(selected.kind==='vertex'){const v=g.board.vertices[selected.id];html='<small>Intersection '+selected.id+'</small>';if(g.legal?.settlements?.includes(v.id))html+='<p>'+(phase==='setupSettlement'?'Place your starting settlement.':'Settlement · 1 Timber + 1 Brick + 1 Fiber + 1 Grain')+'</p>'+button('Build settlement','settlement',{vertex:v.id},'gold wide');else if(g.legal?.cities?.includes(v.id))html+='<p>City · 2 Grain + 3 Rock</p>'+button('Upgrade to city','city',{vertex:v.id},'gold wide');else html+='<p>Settlements must connect to your road and remain two edges from every building.</p>'}}
  if(desk&&phase==='action'&&(mine||!g.partnerTurn)){
@@ -635,12 +636,12 @@ function render(){
   return
  }
  const relayNote=g.supplyRelayEnabled&&g.litRelayPlayer!=null?' · ★ '+esc(g.relayLabel||getEnv(g.environment).relay)+': '+esc(s.players[g.litRelayPlayer]?.name):''
- const status=g.winner!=null?esc(s.players[g.winner].name)+' wins!':mine?'Your turn':esc(s.players[g.turn]?.name)+'’s turn'
+ const status=g.draw?'Draw · No scoring moves remain':g.winner!=null?esc(s.players[g.winner].name)+' wins!':mine?'Your turn':esc(s.players[g.turn]?.name)+'’s turn'
  const phaseNames={setupSettlement:'Place a starting settlement',setupRoad:'Place an adjoining road',roll:'Roll for production',action:'Trade and build',discard:'Resolve discards',robber:'Move the robber',freeRoads:'Place free roads'}
  const hasCasino=g.options?.harborBlackjack||g.options?.highLow||g.options?.diceDuel||g.options?.tradePact
  let actions=''
  if(mine&&(p.devCards||[]).length&&['roll','action'].includes(g.phase))actions+='<button onclick="cardsOpen=!cardsOpen;desk=false;casinoOpen=false;render()">Dev cards</button>'
- if(g.winner==null){
+ if(g.winner==null&&!g.draw){
   if(!mine&&g.phase==='action'&&!g.partnerTurn)actions+='<button onclick="desk=!desk;selected=null;casinoOpen=false;render()">Offer trade</button>'
   if(mine&&g.phase==='roll')actions+=button('Roll dice','roll',{},'gold')
   if(mine&&g.phase==='action'){

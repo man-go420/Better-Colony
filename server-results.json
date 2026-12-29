@@ -1,0 +1,77 @@
+{
+  "keys": [
+    "supplyRelay",
+    "dryStreakTokens",
+    "harbormaster",
+    "twinHorizons",
+    "kingOfTheHill",
+    "personalReroll",
+    "crapsPoint",
+    "crapsHardways",
+    "crapsPassLine",
+    "harborBlackjack",
+    "highLow",
+    "diceDuel",
+    "pairedAlliances",
+    "tradePact",
+    "bountySplit"
+  ],
+  "targets": [
+    8,
+    10,
+    12
+  ],
+  "completedGames": 26,
+  "wins": 25,
+  "planned": 25,
+  "finished": 25,
+  "elapsedSeconds": 2.305,
+  "groups": {
+    "3 players 8 VP": 2,
+    "4 players 12 VP": 2,
+    "3 players 10 VP": 2,
+    "4 players 8 VP": 2,
+    "4 players 10 VP": 2,
+    "5 players 8 VP": 2,
+    "3 players 12 VP": 2,
+    "5 players 10 VP": 2,
+    "6 players 8 VP": 2,
+    "5 players 12 VP": 2,
+    "6 players 10 VP": 2,
+    "6 players 12 VP": 3
+  },
+  "stats": {
+    "settlement": 523,
+    "road": 1185,
+    "roll": 2050,
+    "end": 3191,
+    "bank": 1250,
+    "buyDev": 653,
+    "playDev": 527,
+    "robber": 726,
+    "discard": 201,
+    "city": 216,
+    "reroll": 54,
+    "tradePact": 12,
+    "offer": 12,
+    "accept": 12,
+    "diceDuel": 12,
+    "acceptDuel": 12,
+    "crapsBet": 12,
+    "highLow": 12,
+    "bjStart": 12,
+    "double": 3,
+    "bjAction": 19,
+    "bjClose": 12,
+    "spendTokens": 331,
+    "hit": 9,
+    "stand": 7
+  },
+  "draws": [
+    {
+      "id": 360657,
+      "attempt": 0
+    }
+  ],
+  "errors": []
+}
