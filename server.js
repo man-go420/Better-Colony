@@ -1,6 +1,6 @@
 'use strict'
 const http = require('node:http'), fs = require('node:fs'), path = require('node:path')
-const { randomBytes } = require('node:crypto')
+const { randomBytes, scryptSync, timingSafeEqual } = require('node:crypto')
 const engine = require('./catan-engine')
 const bot = require('./bot')
 
@@ -29,6 +29,29 @@ const uniqueCode = () => {
 }
 const check = (ok, message = 'Illegal request') => { if (!ok) throw Error(message) }
 
+// Only Host.cmd enables the protected internet mode. Guest traffic has its own
+// listener, separate from the host's loopback-only browser and setup endpoints.
+let hosting
+function configureHosting(config) { hosting = config }
+
+function derive(password, salt) {
+  return scryptSync(password, salt, 32, {N:32768, r:8, p:3, maxmem:64*1024*1024})
+}
+function passwordRecord(password) {
+  if (!password) return null
+  const salt = randomBytes(16).toString('hex')
+  return {salt, hash:derive(password,salt).toString('hex')}
+}
+function checkPassword(game, password) {
+  if (!game.password) return
+  const now = Date.now()
+  game.failures = (game.failures || []).filter(t => now - t < 60000)
+  check(game.failures.length < 5, 'Too many incorrect attempts. Wait a minute.')
+  const valid = typeof password === 'string' && password.length <= 64 &&
+    timingSafeEqual(derive(password.trim(), game.password.salt),Buffer.from(game.password.hash,'hex'))
+  if (!valid) game.failures.push(now)
+  check(valid, hosting ? 'Incorrect game passcode' : 'Incorrect lobby password')
+}
 function portraitPng(data) {
   check(typeof data === 'string' && data.length === 16384 && /^[a-zA-Z0-9+/]+$/.test(data), 'Choose a pixel captain')
   const { deflateSync, crc32 } = require('node:zlib')
@@ -92,7 +115,7 @@ function loadState() {
         scene: g.scene || 0,
         boardStyle: BOARD_STYLES.includes(g.boardStyle) ? g.boardStyle : 'painterly',
         isPublic: Boolean(g.isPublic),
-        password: typeof g.password === 'string' ? g.password : '',
+        password: typeof g.password === 'string' ? passwordRecord(g.password) : g.password,
         allowSpectators: Boolean(g.allowSpectators),
         tableName: typeof g.tableName === 'string' && g.tableName.trim() ? g.tableName.trim().slice(0, 28) : ((g.players?.[0]?.name || 'Host') + "'s Table"),
         maxPlayers: Number.isInteger(g.maxPlayers) && g.maxPlayers >= 3 && g.maxPlayers <= 6 ? g.maxPlayers : 6,
@@ -211,12 +234,17 @@ function snapshot(game, i, key) {
 }
 
 function applySettings(game, d) {
+  if (hosting) {
+    check(!d.isPublic && !d.allowSpectators, 'Online tables are invite-only')
+    if (game.players.length) check(d.password === undefined, 'Restart the table to change the passcode')
+    else check(typeof d.password === 'string' && d.password.trim().length >= 12, 'Use a unique passcode of at least 12 characters')
+  }
   if (d.isPublic !== undefined) game.isPublic = Boolean(d.isPublic)
   if (d.allowSpectators !== undefined) game.allowSpectators = Boolean(d.allowSpectators)
   if (d.autoEndTurn !== undefined) game.autoEndTurn = Boolean(d.autoEndTurn)
   if (d.password !== undefined) {
-    check(typeof d.password === 'string' && d.password.length <= 24, 'Password must be 24 characters or fewer')
-    game.password = d.password.trim()
+    check(typeof d.password === 'string' && d.password.length <= 64, 'Password must be 64 characters or fewer')
+    game.password = passwordRecord(d.password.trim())
   }
   if (d.tableName !== undefined) {
     check(typeof d.tableName === 'string', 'Invalid table name')
@@ -367,9 +395,9 @@ function play(d) {
   if (op === 'create' || op === 'join') {
     check(typeof name === 'string' && /^[a-zA-Z0-9 _-]{1,18}$/.test(name) && name.trim(), 'Choose a name using letters and numbers')
     name = name.trim()
-    const png = portraitPng(d.portrait)
     if (op === 'create') {
-      if (process.env.TABLE_HOST) check(d.hostKey === process.env.TABLE_HOST, 'Open the private host link')
+      if (hosting) check(hosting.configured && d.hostKey === hosting.secret, 'Open the private host link')
+      if (!hosting && process.env.TABLE_HOST) check(d.hostKey === process.env.TABLE_HOST, 'Open the private host link')
       check(rooms.size < 500, 'Too many tables')
       const now = Date.now()
       game = {
@@ -384,9 +412,11 @@ function play(d) {
       applySettings(game, d)
     } else {
       check(game && !game.state && game.players.length < (game.maxPlayers || 6), 'Room full, unavailable or already started')
-      if (game.password) check(typeof d.password === 'string' && d.password.trim() === game.password, 'Incorrect lobby password')
+      if (hosting) check(room === game.room, 'Use the private invitation link')
+      checkPassword(game, d.password)
     }
     check(!game.players.some(p => p.name.toLowerCase() === name.toLowerCase()), 'Choose a unique name')
+    const png = portraitPng(d.portrait)
     const avatar = uid(); game.art.set(avatar, png); key = uid(); i = game.keys.push(key) - 1
     const diceColor = DICE_STYLES.includes(d.diceColor) ? d.diceColor : DICE_STYLES[i % DICE_STYLES.length]
     const team = engine.TEAM_COLORS[Math.floor(i / 2) % 3]
@@ -474,6 +504,7 @@ function play(d) {
       game.art.delete(removed.avatar)
       game.events.unshift(removed.name + ' was removed from the lobby')
     } else if (op === 'transferHost') {
+      check(!hosting, 'Online host controls stay on the host PC')
       check(i === 0 && !game.state, 'Host only, before the game')
       check(Number.isInteger(d.target) && d.target > 0 && d.target < game.players.length, 'Choose another player')
       check(!game.players[d.target]?.isBot, 'Cannot transfer host to a bot')
@@ -539,7 +570,7 @@ setInterval(() => {
   const now = Date.now()
   let changed = false
   for (const [key, g] of rooms) {
-    const limit = g.state ? GAME_TTL_MS : LOBBY_IDLE_MS
+    const limit = g.state ? GAME_TTL_MS : hosting ? 60*60000 : LOBBY_IDLE_MS
     if (now - g.time > limit) { clearTimeout(g._botTimer); rooms.delete(key); changed = true; continue }
     if (g.state?.bj?.status === 'playing' && g.turnEndsAt && now >= g.turnEndsAt) {
       try {
@@ -629,17 +660,40 @@ const assets = {
   '/world-starlight.jpg': 'image/jpeg',
 }
 
-const server = http.createServer(async (req, res) => {
+const server = http.createServer((req,res) => handle(req,res,false))
+function createGuestServer() {
+  return http.createServer((req,res) => handle(req,res,true))
+}
+async function handle(req, res, guest) {
   res.setHeader('Cache-Control', 'no-store')
   res.setHeader('X-Content-Type-Options', 'nosniff')
+  res.setHeader('Referrer-Policy','no-referrer')
+  res.setHeader('X-Frame-Options','DENY')
+  res.setHeader('Content-Security-Policy',"default-src 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; form-action 'self'")
+  if (guest || hosting) {
+    const origin = guest ? hosting?.publicURL : hosting.local
+    if (!origin || req.headers.host !== new URL(origin).host ||
+        (req.headers.origin && req.headers.origin !== origin)) {
+      res.writeHead(403); return res.end('Access denied')
+    }
+    if (!guest && req.url === '/setup' && req.method === 'GET') {
+      res.setHeader('Content-Type','text/html;charset=utf-8')
+      return res.end(fs.readFileSync(path.join(__dirname,'host-setup.html')))
+    }
+  }
   if (req.method === 'GET' && req.url === '/ping') {
     res.setHeader('Content-Type', 'application/json')
     return res.end(JSON.stringify({ t: Date.now() }))
   }
-  if (req.method === 'GET' && (req.url === '/' || assets[req.url])) {
+  if (guest && /^\/join\/[a-f0-9]{40}$/.test(req.url)) req.url = '/'
+  if (req.method === 'GET' && (req.url === '/' || Object.hasOwn(assets,req.url))) {
     const file = path.join(__dirname, req.url === '/' ? 'index.html' : req.url.slice(1))
     if (!fs.existsSync(file)) { res.statusCode = 404; return res.end('Not found') }
     res.setHeader('Content-Type', req.url === '/' ? 'text/html;charset=utf-8' : assets[req.url])
+    if (hosting && req.url === '/') {
+      const mode = guest ? 'guest' : 'host'
+      return res.end(fs.readFileSync(file, 'utf8').replace('<html lang=en>', '<html lang=en data-hosting="' + mode + '">'))
+    }
     return fs.createReadStream(file).pipe(res)
   }
   if (req.method === 'GET' && req.url === '/lobbies') {
@@ -659,10 +713,22 @@ const server = http.createServer(async (req, res) => {
   }
   res.setHeader('Content-Type', 'application/json')
   try {
-    check(req.method === 'POST' && ['/game', '/live'].includes(req.url) && req.headers['content-type'] === 'application/json', 'Unknown endpoint')
+    const setup = !guest && hosting && req.url === '/setup'
+    check(req.method === 'POST' && (setup || ['/game', '/live'].includes(req.url)) && req.headers['content-type'] === 'application/json', 'Unknown endpoint')
     let body = ''
     for await (const part of req) { body += part; check(body.length < 24000, 'Request too large') }
     const d = JSON.parse(body)
+    check(d && typeof d === 'object' && !Array.isArray(d), 'Invalid request')
+    if (setup) {
+      check(d.hostKey === hosting.secret, 'Reopen the private setup link')
+      return res.end(JSON.stringify(await hosting.setup(d)))
+    }
+    if (hosting && !guest) check(d.op !== 'join', 'Use the email-protected invite link')
+    if (guest) {
+      check(d.op !== 'create' && !d.hostKey, 'Only the host PC can create tables')
+      const table = rooms.get(d.room)
+      check(table && table.keys[0] !== d.key, 'Use the private invitation link')
+    }
     if (req.url === '/live') {
       const game = findRoomByIdOrCode(d.room), i = game?.keys.indexOf(d.key)
       check(game && i >= 0, 'Invalid seat')
@@ -697,11 +763,10 @@ const server = http.createServer(async (req, res) => {
     res.statusCode = 400
     res.end(JSON.stringify({ error: e.message }))
   }
-})
-
+}
 if (require.main === module) {
   loadState()
   server.listen(process.env.PORT || 3030, process.env.HOST || '127.0.0.1')
 }
 
-module.exports = { server, play, dice: engine.dice, SCENE_COUNT, BOARD_STYLES, DICE_STYLES, TURN_TIMERS, VP_TARGETS, LOBBY_IDLE_MS, publicLobbies }
+module.exports = { server, createGuestServer, configureHosting, play, dice: engine.dice, SCENE_COUNT, BOARD_STYLES, DICE_STYLES, TURN_TIMERS, VP_TARGETS, LOBBY_IDLE_MS, publicLobbies }

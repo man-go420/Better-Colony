@@ -91,25 +91,35 @@ body:has(.game){background:#082737}header{height:56px;padding:0 20px}button{tran
 .bj-fx{position:absolute;right:3%;top:32%;pointer-events:none}
 .bj-fx .art-sprite{animation-duration:.65s!important;animation-iteration-count:1!important;animation-fill-mode:forwards!important}
 @media(prefers-reduced-motion:reduce){.art-sprite,.bj-card{animation:none!important}.bj-fx{display:none}}
+[hidden]{display:none!important}
+html[data-hosting] .home{grid-template-columns:minmax(0,480px)}
+html[data-hosting] #lobbyBrowser,html[data-hosting] #cancelJoin,html[data-hosting] #publicChoice,html[data-hosting] #passwordChoice,html[data-hosting] #codeChoice{display:none}
+html[data-hosting] header .row{flex-wrap:wrap;justify-content:flex-end}
+@media(max-width:680px){html[data-hosting] header{height:auto;min-height:56px;padding:8px 12px;flex-wrap:wrap}html[data-hosting] header .row{gap:6px}}
+html[data-hosting] #invite, #copyPass{background:#ffd181;color:#142d38;font-weight:700}
+#hostStatus{margin:6px auto;padding:10px 18px;border:1px solid #478987;background:#0a2b36;border-radius:14px;text-align:center;width:min(94%,690px);color:#caeae2;position:relative;z-index:2}
+#hostStatus button{margin-left:12px}#hostStatus[data-ready=true]{border-color:#87cab1}
+#passHint{color:#bce4d8;margin:8px 0}
 </style>
-<div id=sea></div><canvas></canvas><header><strong>⚓ Better Colony</strong><div class=row><span class="ping js-ping">— ms</span><button id=motion></button><button id=invite hidden>Copy invite</button></div></header>
+<div id=sea></div><canvas></canvas><header><strong>⚓ Better Colony</strong><div class=row><span class="ping js-ping">— ms</span><button id=motion></button><button id=invite hidden>Copy invite</button><button id=copyPass hidden>Copy passcode</button></div></header>
+<div id=hostStatus role=status hidden><span id=hostProgress></span><button id=retryHost hidden>Reconnect</button></div>
 <main class=home id=homeMain>
  <article>
   <small>3–6 players · Browser multiplayer</small>
   <h1>Better Colony</h1>
-  <p>Build your leader. Host a table or join with a room code.</p>
+  <p id=entryHint>Build your leader. Host a table or join with a room code.</p>
   <form id=entryForm>
    <input id=nick type=text placeholder="Player name" required maxlength=18>
    <div id=joinCodeBox class=create-opts hidden>
-    <label>Room code <input id=joinCodeInput type=text placeholder="BC-XXXX" maxlength=40 style="text-transform:uppercase"></label>
-    <label>Password <input id=joinPassInput type=password placeholder="If required" maxlength=24></label>
+    <label id=codeChoice>Room code <input id=joinCodeInput type=text placeholder="BC-XXXX" maxlength=40 style="text-transform:uppercase"></label>
+    <label>Passcode <input id=joinPassInput type=password placeholder="If required" maxlength=64 autocomplete=off></label>
    </div>
    <div id=createOpts class=create-opts>
     <label>Table name <input id=tableNameInput type=text placeholder="Optional" maxlength=28></label>
-    <label>Password <input id=createPassInput type=password placeholder="Optional" maxlength=24></label>
+    <label id=passwordChoice>Password <input id=createPassInput type=password placeholder="Optional" maxlength=64 autocomplete=off></label>
     <label>Max players <select id=maxPlayersInput><option value=3>3 players</option><option value=4>4 players</option><option value=5>5 players</option><option value=6 selected>6 players</option></select></label>
     <label>Turn timer <select id=turnTimerInput><option value=0>No timer</option><option value=30>30 seconds</option><option value=60>60 seconds</option><option value=90>90 seconds</option><option value=120>2 minutes</option><option value=180>3 minutes</option></select></label>
-    <label><span>List in Open Lobbies</span><input id=isPublicInput type=checkbox checked></label>
+    <label id=publicChoice><span>List in Open Lobbies</span><input id=isPublicInput type=checkbox checked></label>
    </div>
    <div id=captainEditor></div>
    <button class="gold wide" id=enter>Create table</button>
@@ -131,7 +141,24 @@ body:has(.game){background:#082737}header{height:56px;padding:0 20px}button{tran
 </main>
 <div id=msg role=status></div><script src="/captain.js"></script><script>
 const $=id=>document.getElementById(id),main=document.querySelector('main'),hostKey=location.hash.startsWith('#host=')?location.hash.slice(6):''
+const mode=document.documentElement?.dataset?.hosting
 let room=hostKey?'':location.hash.slice(1)
+if(mode==='guest')room=location.pathname.match(/^\/join\/([a-f0-9]{40})$/)?.[1]||room
+if(mode==='host'&&hostKey){
+ sessionStorage.setItem('host',hostKey)
+ history.replaceState(null,'','/')
+}
+if(mode==='host'&&!room){
+ $('isPublicInput').checked=false
+ $('createPassInput').value=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[b%32]).join('')
+ $('entryHint').textContent='Choose a name and create your private table. You can do this while Cloudflare prepares your invite.'
+}
+if(mode==='guest'){
+ $('entryHint').textContent=room?'You’re verified. Enter your player name and the game passcode from your host.':'Open the invite link from your host to join.'
+ $('joinPassInput').placeholder='From your host'
+ $('joinPassInput').required=true
+ if(!room)$('entryForm').hidden=true
+}
 const resources=['timber','brick','fiber','grain','ore']
 const names={timber:'Timber',brick:'Brick',fiber:'Fiber',grain:'Grain',ore:'Rock',barren:'Barren'}
 const TEAM_HEX={crimson:'#e85d5d',teal:'#39b6b8',gold:'#f0c24b'}
@@ -197,12 +224,58 @@ async function measurePing(){
  document.querySelectorAll('.js-ping').forEach(el=>{el.textContent=pingLabel(pingMs);el.className='ping js-ping '+pingClass(pingMs)})
 }
 measurePing();setInterval(measurePing,5000)
-$('invite').onclick=async()=>{try{await navigator.clipboard.writeText(location.href);notify('Invite copied')}catch{prompt('Private invite',location.href)}}
+async function copyText(label,value){
+ if(!value)return notify('This is no longer available.')
+ try{await navigator.clipboard.writeText(value);notify(label+' copied')}
+ catch{prompt(label,value)}
+}
+let guestOrigin=null
+$('invite').onclick=()=>copyText('Invite',mode?(guestOrigin&&s?.i===0?guestOrigin+'/join/'+s.room:null):location.href)
+function showSharing(){
+ $('invite').hidden=!!s?.started||!s||!!mode&&(!guestOrigin||s.i!==0)
+ $('copyPass').hidden=mode!=='host'||!s||s.started||s.i!==0||!guestOrigin
+}
+async function checkHosting(action='status'){
+ const banner=$('hostStatus'),retry=$('retryHost')
+ retry.hidden=true
+ let text,again=3000
+ try{
+  const response=await fetch('/setup',{method:'POST',headers:{'Content-Type':'application/json'},
+   body:JSON.stringify({action,hostKey:sessionStorage.getItem('host')}),signal:AbortSignal.timeout(7000)})
+  const result=await response.json()
+  guestOrigin=result.url||null
+  if(result.error){
+   text=s?.started?'The connection closed during play. Restart Host.cmd and create a new table.':result.error
+   retry.hidden=!response.ok||!!s?.started
+   again=0
+  }else if(guestOrigin){
+   text=s?'Your private invite is ready. Only approved emails can sign in.':'Email protection is ready. Create your table to get an invite.'
+   again=10000
+  }else{
+   const secs=Math.floor((Date.now()-result.startedAt)/1000)
+   text='Preparing your private invite · '+Math.floor(secs/60)+':'+String(secs%60).padStart(2,'0')+' · You can set up your table now. Keep this open.'
+   if(secs>=60)text+=' Cloudflare can take several minutes. Restarting resets the wait.'
+  }
+ }catch{
+  guestOrigin=null
+  text='Lost contact with the host. Check that Host.cmd is open.'
+ }
+ banner.hidden=!!guestOrigin&&!!s?.started
+ banner.dataset.ready=String(!!guestOrigin)
+ $('hostProgress').textContent=text
+ showSharing()
+ if(again)setTimeout(()=>checkHosting(),again)
+}
+if(mode==='host'){
+ $('retryHost').onclick=()=>checkHosting('retry')
+ checkHosting()
+}
+$('copyPass').onclick=()=>copyText('Game passcode',sessionStorage.getItem('pass:'+s.room))
 
 function updateEntryMode(){
  const enter=$('enter'),opts=$('createOpts'),cancel=$('cancelJoin'),jc=$('joinCodeBox')
  if(!enter)return
- $('resumeSeat').hidden=!room||joinMode||!localStorage.getItem('seat:'+room)
+ $('resumeSeat').hidden=!!mode||!room||joinMode||!localStorage.getItem('seat:'+room)
  if(joinMode||pendingJoin){
   opts.hidden=true;jc.hidden=false;cancel.hidden=false
   if(pendingJoin){$('joinCodeInput').value=pendingJoin.code||pendingJoin.room;enter.textContent='Join "'+pendingJoin.tableName+'"'}
@@ -293,28 +366,29 @@ if(!room||!savedSeat(room)){
   if(targetRoom)act('join',{room:targetRoom,name:$('nick').value.trim(),portrait,password:$('joinPassInput').value.trim()})
   else act('create',{
    name:$('nick').value.trim(),portrait,
-   tableName:$('tableNameInput').value.trim(),
+   tableName:$('tableNameInput').value.trim()||(mode==='host'?$('nick').value.trim()+"'s Table":''),
    password:$('createPassInput').value.trim(),
    maxPlayers:+$('maxPlayersInput').value||6,
    turnTimer:+$('turnTimerInput').value||0,
    isPublic:$('isPublicInput').checked
   })
  }
- loadLobbies();lobbyPoll=setInterval(loadLobbies,4000)
+ if(!mode){loadLobbies();lobbyPoll=setInterval(loadLobbies,4000)}
 }
 
 window.addEventListener?.('hashchange',()=>{if(location.hash.slice(1)!==room)location.reload()})
-let leaving=false,pointOpen=false,hideNotice=false
+let syncing=false,leaving=false,pointOpen=false,hideNotice=false
 async function act(op,data={}){
  if(op==='leave')leaving=true
- if(busy&&op==='sync')return
+ if(op==='sync'&&(busy||syncing))return
+ if(op==='sync')syncing=true
  try{
   if(op!=='sync')busy=true
   const rm=data.room||s?.room||room
-  const next=await(await fetch('/game',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({hostKey:op==='create'?hostKey:undefined,room:rm,key:s?.key||(op==='sync'?savedSeat(rm):undefined),op,version:s?.version,...data})})).json()
+  const next=await(await fetch('/game',{method:'POST',signal:AbortSignal.timeout(15000),headers:{'Content-Type':'application/json'},body:JSON.stringify({hostKey:op==='create'?(hostKey||(mode==='host'?sessionStorage.getItem('host'):undefined)):undefined,room:rm,key:s?.key||(op==='sync'?savedSeat(rm):undefined),op,version:s?.version,...data})})).json()
   if(next.error){
    leaving=false
-   if(op==='sync'&&['Invalid seat','Room unavailable'].includes(next.error)){
+   if(op==='sync'&&['Invalid seat','Room unavailable','Use the private invitation link'].includes(next.error)){
     const key='seat:'+rm
     if(localStorage.getItem(key)===savedSeat(rm))localStorage.removeItem(key)
     sessionStorage.removeItem(key)
@@ -328,7 +402,7 @@ async function act(op,data={}){
   }
   if(op!=='sync')$('msg').textContent=''
   if(next.left){
-   if(!next.resumable)forgetSeat()
+   if(!next.resumable){if(mode==='host')sessionStorage.removeItem('pass:'+s.room);forgetSeat()}
    liveAbort?.abort()
    if(next.resumable)history.pushState(null,'','/')
    else history.replaceState(null,'','/')
@@ -337,14 +411,16 @@ async function act(op,data={}){
   }
   if(!s){
    clearInterval(lobbyPoll);lobbyPoll=null;pendingJoin=null;joinMode=false
+   window.scrollTo?.(0,0)
    room=next.room
-   history.replaceState(null,'','#'+room)
+   history.replaceState(null,'','/#'+room)
+   if(mode==='host'&&op==='create')sessionStorage.setItem('pass:'+room,data.password)
    sessionStorage.setItem('seat:'+room,next.key)
-   if(!localStorage.getItem('seat:'+room))localStorage.setItem('seat:'+room,next.key)
+   if(!mode&&!localStorage.getItem('seat:'+room))localStorage.setItem('seat:'+room,next.key)
   }
   apply(next)
-  if(!liveAbort&&!connecting&&next.room&&next.key)connectLive(next.room,next.key)
- }catch{leaving=false;notify('Connection lost. Retrying.')}finally{if(op!=='sync')busy=false}
+  if(mode!=='guest'&&!liveAbort&&!connecting&&next.room&&next.key)connectLive(next.room,next.key)
+ }catch{leaving=false;notify('Connection lost. Retrying.')}finally{if(op==='sync')syncing=false;else busy=false}
 }
 
 // Reserve HTTP/1.1 connections for commands and artwork when many tabs share a browser.
@@ -688,22 +764,30 @@ function render(){
  backdrop(s.scene??0)
  document.body.classList.remove(...Object.keys(BOARD_STYLES).map(k=>'style-'+k))
  document.body.classList.add('style-'+(s.boardStyle||'painterly'))
- $('invite').hidden=!!s.started
+ showSharing()
+ if(mode==='host'&&guestOrigin){
+  $('hostStatus').hidden=!!s.started
+  $('hostProgress').textContent='Your private invite is ready. Only approved emails can sign in.'
+ }
+ if(mode==='host'&&s.started)sessionStorage.removeItem('pass:'+s.room)
  const draft=$('say')?.value||'',focused=document.activeElement===$('say')
  if(!s.started){
   const activeEnv=getEnv(s.environment),myDice=s.players[me]?.diceColor||'classic',maxP=s.maxPlayers||6,minP=Math.max(3,s.players.length)
   const rulesObj=s.rules||{},evenLobby=s.players.length%2===0
+  const startControl=(s.players.length>=3?button('Start game','start',{},'gold wide'):'<p>Waiting for at least 3 players ('+s.players.length+'/3).</p>'+button('Start with bots','start',{soloTest:true},'gold wide'))
   main.className='lobby'
-  main.innerHTML='<div class="lobby-art"><small>Better Colony · '+(s.isPublic?'Public Lobby':'Private Table')+'</small><h1>'+esc(s.tableName||'Your colony')+'</h1><p>Room Code: <b style="color:#ffd181">'+esc(s.code||s.room)+'</b>'+(s.hasPassword?' · 🔒 Protected':'')+'</p><div class="rules-box"><div class="row"><b>Seats · '+(maxP===3?'3':'3–'+maxP)+' players</b><span>'+s.players.length+' / '+maxP+' players</span></div><div class="row"><b>Dynamic Harbors</b><span>'+s.players.length+' harbors (scales to lobby)</span></div><div class="row"><b>Turn timer</b><span>⏱ '+esc(fmtTimer(s.turnTimer||0))+'</span></div><div class="row"><b>Environment</b><span>'+esc(activeEnv.label)+'</span></div><div class="row"><b>Goal</b><span>'+(s.victoryPoints||10)+' VP</span></div></div></div>'+
+  main.innerHTML='<div class="lobby-art"><small>Better Colony · '+(s.isPublic?'Public Lobby':'Private Table')+'</small><h1>'+esc(s.tableName||'Your colony')+'</h1><p>'+(mode?'🔒 Email verification + game passcode':'Room Code: <b style="color:#ffd181">'+esc(s.code||s.room)+'</b>'+(s.hasPassword?' · 🔒 Protected':''))+'</p><div class="rules-box"><div class="row"><b>Seats · '+(maxP===3?'3':'3–'+maxP)+' players</b><span>'+s.players.length+' / '+maxP+' players</span></div><div class="row"><b>Dynamic Harbors</b><span>'+s.players.length+' harbors (scales to lobby)</span></div><div class="row"><b>Turn timer</b><span>⏱ '+esc(fmtTimer(s.turnTimer||0))+'</span></div><div class="row"><b>Environment</b><span>'+esc(activeEnv.label)+'</span></div><div class="row"><b>Goal</b><span>'+(s.victoryPoints||10)+' VP</span></div></div></div>'+
   '<aside><div class="row"><div><small>'+(s.isPublic?'Open lobby':'Invite only')+'</small><h2>The crew</h2></div><span class="ping js-ping '+pingClass(pingMs)+'">'+pingLabel(pingMs)+'</span></div>'+
+  (mode==='host'&&me===0?'<p id="passHint">Use the two buttons at the top when ready. Send the invite first and the game passcode separately.</p>':'')+
   s.players.map((u,i)=>'<div class="captain" style="--c:'+colors[i]+'">'+badge(u)+'<div><b><span class="presence-dot '+(u.online!==false?'on':'')+'"></span>'+esc(u.name)+(i===me?' · You':'')+(rulesObj.pairedAlliances?'<span class="team-pill" style="--tc:'+TEAM_HEX[u.team||'gold']+'">'+esc(u.team||'gold')+'</span>':'')+'</b><span class="sub"><span class="dice-swatch" style="background:'+(DICE_THEMES[u.diceColor]?.d2||'#fcad57')+'"></span>'+esc(DICE_THEMES[u.diceColor]?.label||'Ivory & Amber')+'</span></div>'+(u.isBot&&me===0?'<div class="row" style="gap:4px"><select aria-label="Bot difficulty" style="padding:4px 6px;font-size:11px" onchange="send(\'setBotDifficulty\',{target:'+i+',difficulty:this.value})">'+['easy','normal','medium','hard','expert'].map(lv=>'<option value="'+lv+'" '+((u.difficulty||'medium')===lv?'selected':'')+'>'+lv[0].toUpperCase()+lv.slice(1)+'</option>').join('')+'</select><button aria-label="Remove bot" style="padding:4px 8px;font-size:11px" onclick="send(\'removeBot\',{target:'+i+'})">×</button></div>':'<span class="sub" '+(i&&!u.isBot?'data-ready-seat="'+i+'"':'')+'>'+(i===0?'Host':u.isBot?(u.difficulty||'medium').toUpperCase():u.ready?'Ready ✓':'Not ready')+'</span>')+'</div>').join('')+
   (me===0&&s.players.length<maxP?'<div class="row" style="margin:10px 0 4px">'+button('+ Add Bot','addBot',{difficulty:'medium'})+button('Fill with Bots','fillBots',{difficulty:'mixed'})+'</div>':'')+
+  (mode&&me===0?startControl:'')+
   '<label>Starting dice (locked in-game) '+dicePicker(myDice)+artPreview(artwork.dice[myDice]||artwork.dice.classic,'Dice')+'</label>'+
   (rulesObj.pairedAlliances?'<label>Team color<select onchange="send(\'team\',{team:this.value})">'+['crimson','teal','gold'].map(t=>'<option value="'+t+'" '+(s.players[me]?.team===t?'selected':'')+'>Team '+t+'</option>').join('')+'</select></label>':'')+
   (me>0?button(s.players[me].ready?'Mark not ready':'Ready up','ready',{ready:!s.players[me].ready},s.players[me].ready?'wide':'gold wide'):'')+
   (me===0?'<hr><small>Host settings</small>'+
    '<label>Table name <input style="width:58%" maxlength=28 value="'+esc(s.tableName||'')+'" onchange="send(\'settings\',{tableName:this.value})"></label>'+
-   '<label><span>List in Open Lobbies</span><input type="checkbox" '+(s.isPublic?'checked':'')+' onchange="send(\'settings\',{isPublic:this.checked})"></label>'+
+   (mode?'':'<label><span>List in Open Lobbies</span><input type="checkbox" '+(s.isPublic?'checked':'')+' onchange="send(\'settings\',{isPublic:this.checked})"></label>')+
    '<label>Max players <select onchange="send(\'settings\',{maxPlayers:+this.value})">'+[3,4,5,6].filter(n=>n>=minP).map(n=>'<option value="'+n+'" '+(n===maxP?'selected':'')+'>'+n+' players</option>').join('')+'</select></label>'+
    '<label>Turn timer <select onchange="send(\'settings\',{turnTimer:+this.value})">'+Object.entries(TIMER_LABELS).map(([k,v])=>'<option value="'+k+'" '+(+k===(s.turnTimer||0)?'selected':'')+'>'+esc(v)+'</option>').join('')+'</select></label>'+
    '<label>VP target <select onchange="send(\'settings\',{victoryPoints:+this.value})">'+[8,10,12].map(n=>'<option value="'+n+'" '+(n===(s.victoryPoints||10)?'selected':'')+'>'+n+' VP</option>').join('')+'</select></label>'+
@@ -717,7 +801,7 @@ function render(){
     const dis=reqMiss||evenMiss
     return '<label class="rule-row'+(dis?' disabled':'')+'"><span><b>'+ruleIcon(r.id)+esc(r.label)+'</b><span class="sub">'+esc(r.desc)+(evenMiss?' (Needs 4 or 6 players)':'')+'</span></span><input type="checkbox" '+(rulesObj[r.id]?'checked':'')+' '+(dis?'disabled':'')+' onchange="toggleRule(\''+r.id+'\',this.checked)"></label>'
    }).join('')+'</details>'+
-   (s.players.length>=3?button('Start game','start',{},'gold wide'):'<p>Waiting for at least 3 players ('+s.players.length+'/3).</p>'+button('Start with bots','start',{soloTest:true},'gold wide'))
+   (mode?'':startControl)
   :'<p>Waiting for the host to start.</p>')+
   button(me===0?'Disband room':'Leave room','leave',{},'wide')+
   '</aside>'

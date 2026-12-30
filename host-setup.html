@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Host a private table · Better Colony</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font:16px/1.55 system-ui;color:#fdf7e6;background:linear-gradient(105deg,#041d29f5,#06242eaa),url(/harbor.webp) center/cover fixed #143744;display:grid;min-height:100vh;place-items:center;padding:24px}
+main{width:min(530px,100%);border-radius:24px;border:1px solid #78b2b15c;padding:clamp(22px,5vw,42px);background:#092934f7;box-shadow:0 24px 80px #00161e88}
+small{font-weight:700;letter-spacing:2px;text-transform:uppercase;color:#f5cc85}
+h1{margin:12px 0 8px;font:normal clamp(32px,6vw,44px)/1.1 Georgia}
+p{color:#c2d8da;margin:0 0 20px}
+textarea,button{font:inherit;border-radius:12px;width:100%;padding:13px}
+textarea{display:block;border:1px solid #52848b;background:#051e28;color:white;margin:8px 0 12px;resize:vertical}
+textarea::placeholder{color:#9ab2b7}
+button{margin-top:20px;background:#ffce7f;color:#102b34;font-weight:750;border:0;cursor:pointer}
+button:disabled{opacity:.65;cursor:wait}
+input{accent-color:#ffce7f;width:17px;height:17px;vertical-align:middle}
+:focus-visible{outline:3px solid #8af1e7;outline-offset:3px}
+#status{color:#ffe0a9;margin:12px 0 0} #status:empty{display:none}
+footer{font-size:14px;color:#a9c7ca;border-top:1px solid #31525a;margin-top:24px;padding-top:18px}
+</style>
+<main>
+<small>Better Colony &nbsp; / &nbsp; Host only</small>
+<h1>Who's playing?</h1>
+<p>Paste your friends’ emails below. You can leave yours out. Each friend will get a sign-in code from Cloudflare when they open your invite.</p>
+<form>
+<label for="addresses"><b>Guest emails</b></label>
+<textarea id="addresses" required maxlength="5000" rows="4" placeholder="friend@example.com&#10;another@example.com" spellcheck="false" autocorrect="off" autocapitalize="none"></textarea>
+<label><input type="checkbox" id="save"> Remember these emails on this PC</label>
+<button disabled>Start hosting</button>
+<p id="status" role="status" aria-live="polite"></p>
+</form>
+<footer>Next, create your table. We'll make a game passcode for you. Share it separately from the invite. Keep the hosting window open while you play.</footer>
+</main>
+<script>
+const form=document.querySelector('form'), button=document.querySelector('button')
+const addresses=document.getElementById('addresses'), save=document.getElementById('save'), statusText=document.getElementById('status')
+const hostKey=location.hash.slice(1)
+async function call(action) {
+  const r=await fetch('/setup',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({action,hostKey,addresses:addresses.value,save:save.checked})})
+  const data=await r.json()
+  if (!r.ok) throw Error(data.error)
+  return data
+}
+function openGame(){location.replace('/#host='+hostKey)}
+function problem(err){
+  statusText.textContent=err.message==='Failed to fetch'?'Hosting stopped. Open Host.cmd again.':err.message
+}
+form.onsubmit=async e=>{
+  e.preventDefault()
+  if(button.disabled)return
+  button.disabled=addresses.disabled=save.disabled=true
+  button.textContent='Connecting…'
+  statusText.textContent='Starting your private table…'
+  try{await call('start');openGame()}
+  catch(err){problem(err);button.disabled=addresses.disabled=save.disabled=false;button.textContent='Try again'}
+}
+call('read').then(data=>{
+  if(data.configured)return openGame()
+  addresses.value=data.addresses
+  save.checked=!!data.addresses
+  button.disabled=false
+  addresses.focus()
+}).catch(problem)
+</script>
+</html>

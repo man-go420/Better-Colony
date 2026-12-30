@@ -18,6 +18,12 @@ The sea and space themes currently use the existing artwork; new environment pai
 
 ## Hosting and limits
 
-Run Host.cmd to host a temporary private game over HTTPS. Keep its host URL private and share only the room invitation. GitHub Pages alone cannot run the Node server. Rooms live in memory and expire after 24 idle hours or restart. No bots, host migration or disconnect recovery beyond reconnecting with the same seat yet. For wider distribution, add appropriate access controls and rate limits.
+Double-click **Host.cmd** for an invite-only game with friends. Enter approved guest emails, click **Start hosting**, then create your table. You can add bots and set up the game while the link is being prepared. Wait for **Copy invite** and **Copy passcode** to appear. Send the passcode separately. Keep the host window open and your PC awake.
+
+This uses a [Cloudflare Quick Tunnel with email verification](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/#restrict-access-by-email). No Cloudflare account, domain, email server or router changes are needed. The launcher downloads and verifies the official Cloudflare executable via GitHub. It keeps host controls on the local PC and forwards only the guest server. The guest list is supplied to Cloudflare and is stored on your PC only if you select **Remember these emails**. Restart Host.cmd to change the list.
+
+Cloudflare can take several minutes to publish a new address. The launcher waits up to 30 minutes on the same tunnel, checks for the email sign-in redirect and keeps invitations disabled until that check passes. If it fails, use **Reconnect** in the lobby. It never switches to an unprotected provider.
+
+Online sessions are temporary. Refresh the same tab to reconnect. Shutting down the host ends the online match. A new tunnel has a different address and cannot restore a guest's old browser session. For local play or practice with bots, use **Play.cmd**.
 
 See [PLAY.md](PLAY.md) for table setup and play.
