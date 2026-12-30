@@ -55,8 +55,10 @@ function isAccessRedirect(response) {
   if (![301,302,303,307,308].includes(response.status)) return false
   try {
     const url = new URL(response.headers.get('location'))
-    return url.protocol === 'https:' && url.hostname.endsWith('.cloudflareaccess.com') &&
-      url.pathname.startsWith('/cdn-cgi/access/login/')
+    if (url.protocol !== 'https:' || url.port || url.username || url.password) return false
+    // Quick Tunnels use the shared Cloudflare login rather than a team login.
+    return (url.hostname === 'login.trycloudflare.com' && url.pathname === '/authorize') ||
+      (url.hostname.endsWith('.cloudflareaccess.com') && url.pathname.startsWith('/cdn-cgi/access/login/'))
   } catch { return false }
 }
 async function namePublished(url, signal) {

@@ -27,6 +27,13 @@ test('a printed URL alone or an unprotected page is never ready', () => {
     assert.equal(isAccessRedirect(new Response(null,{status:302,headers:{location}})),false)
   }
   assert.equal(isAccessRedirect(new Response('Better Colony')),false)
+  for (const [location,expected] of [
+    ['https://login.trycloudflare.com/authorize?state=test',true],
+    ['https://unrelated.trycloudflare.com/authorize',false],
+    ['https://login.trycloudflare.com/authorize-other',false],
+    ['https://login.trycloudflare.com.example.org/authorize',false],
+    ['http://login.trycloudflare.com/authorize',false]
+  ]) assert.equal(isAccessRedirect(new Response(null,{status:302,headers:{location}})),expected)
   assert.equal(isAccessRedirect(new Response(null,{status:302,headers:{
     location:'https://team.cloudflareaccess.com/cdn-cgi/access/login/site'
   }})),true)
