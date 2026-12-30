@@ -57,3 +57,14 @@ test('tab-specific seats and explicit resume keep invitations separate from reco
  assert.equal(tab.size,0)
  assert.equal(stored.get('seat:room'),'host')
 })
+
+test('only hosts can manage bots, and bot controls submit valid actions',()=>{
+ const b=browser(),s={...snapshot(),started:false,maxPlayers:4,rules:{},rawRules:{}}
+ Object.assign(s.players[1],{isBot:true,difficulty:'expert',ready:true})
+ const host=b.render(s)
+ for(const label of ['+ Add Bot','Fill with Bots','removeBot','setBotDifficulty','value="expert" selected'])assert.ok(host.includes(label),label)
+ for(const handler of inlineHandlers(host))assert.doesNotThrow(()=>new Function('event',handler),handler)
+ const guest=b.render({...s,i:2})
+ assert.match(guest,/EXPERT/)
+ assert.doesNotMatch(guest,/addBot|fillBots|removeBot|setBotDifficulty/)
+})

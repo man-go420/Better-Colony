@@ -2,6 +2,7 @@
 const http = require('node:http'), fs = require('node:fs'), path = require('node:path')
 const { randomBytes } = require('node:crypto')
 const engine = require('./catan-engine')
+const bot = require('./bot')
 
 const SCENE_COUNT = 31
 const BOARD_STYLES = ['painterly', 'ceramic', 'cartographer', 'solarpunk', 'brass', 'linen']
@@ -83,7 +84,7 @@ function loadState() {
     for (const g of parsed.rooms) {
       const limit = g.state ? GAME_TTL_MS : LOBBY_IDLE_MS
       if (now - (g.time || 0) > limit) continue
-      rooms.set(g.id, {
+      const restored = {
         room: g.room,
         code: typeof g.code === 'string' && g.code ? g.code : uniqueCode(),
         keys: g.keys, players: g.players,
@@ -104,7 +105,9 @@ function loadState() {
         createdAt: g.createdAt || g.time || now,
         version: g.version || 0, chat: g.chat || [], events: g.events || [],
         time: g.time || now, lastSeen: {}, liveCounts: {}, state: g.state || undefined,
-      })
+      }
+      rooms.set(g.id, restored)
+      if (restored.state) scheduleBotStep(restored)
     }
     console.log(`Restored ${rooms.size} room(s) from disk.`)
   } catch (e) { console.error('State load warning:', e.message) }
@@ -114,8 +117,16 @@ function presenceList(game) {
   const now = Date.now()
   return game.players.map((p, j) => {
     const seen = game.lastSeen?.[j] || 0
-    const online = (game.liveCounts?.[j] || 0) > 0 || (now - seen) < 12000
-    return { avatar: p.avatar, ready: !!p.ready, diceColor: p.diceColor || 'classic', team: p.team || null, online }
+    const online = p.isBot ? true : ((game.liveCounts?.[j] || 0) > 0 || (now - seen) < 12000)
+    return {
+      avatar: p.avatar,
+      ready: p.isBot ? true : !!p.ready,
+      diceColor: p.diceColor || 'classic',
+      team: p.team || null,
+      isBot: Boolean(p.isBot),
+      difficulty: p.isBot ? (p.difficulty || 'medium') : null,
+      online,
+    }
   })
 }
 
@@ -144,7 +155,10 @@ function publicLobbies() {
       tableName: g.tableName || ((g.players[0]?.name || 'Host') + "'s Table"),
       host: g.players[0]?.name || 'Host',
       hasPassword: Boolean(g.password),
-      players: g.players.map((p, j) => ({ name: p.name, avatar: p.avatar, ready: meta[j].ready, online: meta[j].online })),
+      players: g.players.map((p, j) => ({
+        name: p.name, avatar: p.avatar, ready: meta[j].ready, online: meta[j].online,
+        isBot: meta[j].isBot, difficulty: meta[j].difficulty,
+      })),
       playerCount: g.players.length,
       maxPlayers: g.maxPlayers || 6,
       ruleset: rulesetOf(g),
@@ -259,6 +273,91 @@ function reindexLobby(game, oldKeys) {
   game.chat = game.chat.filter(m => seats[m.i] >= 0).map(m => ({...m,i:seats[m.i]}))
 }
 
+function nextBotName(game) {
+  const taken = new Set(game.players.map(p => p.name.toLowerCase()))
+  for (const name of bot.BOT_NAMES) {
+    if (!taken.has(name.toLowerCase())) return name
+  }
+  let n = 1
+  while (taken.has(`bot ${n}`)) n++
+  return `Bot ${n}`
+}
+
+function addBotSeat(game, difficulty = 'medium') {
+  const diff = bot.BOT_DIFFICULTIES.includes(difficulty) ? difficulty : 'medium'
+  const idx = game.players.length
+  const name = nextBotName(game)
+  game.keys.push(uid())
+  game.players.push({
+    name,
+    avatar: null,
+    ready: true,
+    diceColor: DICE_STYLES[idx % DICE_STYLES.length],
+    team: engine.TEAM_COLORS[Math.floor(idx / 2) % 3],
+    isBot: true,
+    difficulty: diff,
+  })
+  return name
+}
+
+function broadcast(game, payload) {
+  for (const send of game.listeners || []) send(payload)
+}
+
+function scheduleBotStep(game) {
+  clearTimeout(game._botTimer)
+  game._botTimer = null
+  const st = game.state
+  if (!st || st.phase === 'finished' || !rooms.has(game.room)) return
+
+  let chosenSeat = -1
+  let chosenCmd = null
+  let chosenDiff = 'medium'
+
+  // Out-of-turn bot reactions (discards, duels, trade offers, Craps Pass Line bets)
+  for (let j = 0; j < game.players.length; j++) {
+    const pl = game.players[j]
+    if (!pl?.isBot) continue
+    const diff = pl.difficulty || 'medium'
+    const cmd = bot.chooseReaction(st, j, diff, game.room)
+    if (cmd) { chosenSeat = j; chosenCmd = cmd; chosenDiff = diff; break }
+  }
+
+  // Active bot turn
+  if (!chosenCmd && game.players[st.turn]?.isBot) {
+    const diff = game.players[st.turn].difficulty || 'medium'
+    const cmd = bot.chooseCommand(st, st.turn, diff, game.room)
+    if (cmd) { chosenSeat = st.turn; chosenCmd = cmd; chosenDiff = diff }
+  }
+
+  if (!chosenCmd) return
+
+  const delay = bot.getThinkDelay(chosenDiff)
+  game._botTimer = setTimeout(() => {
+    game._botTimer = null
+    if (!rooms.has(game.room) || !game.state || game.state.phase === 'finished') return
+    const prevTurn = game.state.turn, prevPhase = game.state.phase
+    try {
+      engine.act(game.state, chosenSeat, chosenCmd)
+    } catch (err) {
+      // Safety net so a bot can never freeze a match
+      if (game.state.turn === chosenSeat && game.state.phase === 'action' && chosenCmd.op !== 'end') {
+        try { engine.act(game.state, chosenSeat, { op: 'end' }) } catch {}
+      } else {
+        return
+      }
+    }
+    if (game.state.phase === 'finished' || game.state.turn !== prevTurn || (prevPhase === 'setupRoad' && game.state.phase === 'roll')) {
+      resetTurnClock(game)
+    }
+    game.version++
+    game.time = Date.now()
+    scheduleSave()
+    broadcast(game)
+    scheduleBotStep(game)
+  }, delay)
+  game._botTimer.unref?.()
+}
 function play(d) {
   check(d && typeof d === 'object' && !Array.isArray(d), 'Invalid request')
   let { room, key, name, op } = d
@@ -304,6 +403,7 @@ function play(d) {
     }
     if (op === 'leave') {
       if (i === 0) {
+        clearTimeout(game._botTimer)
         rooms.delete(game.room); scheduleSave()
         for (const send of game.listeners || []) send({ disbanded: true, reason: 'The host disbanded the room.' })
         return { left: true, disbanded: true }
@@ -329,16 +429,45 @@ function play(d) {
       game.players[i].diceColor = d.diceColor
     } else if (op === 'team') {
       check(!game.state, 'Teams are locked once the game starts')
+      const seat = (i === 0 && Number.isInteger(d.target) && game.players[d.target]?.isBot) ? d.target : i
       check(engine.TEAM_COLORS.includes(d.team), 'Choose crimson, teal, or gold')
-      const count = game.players.filter((pl, idx) => idx !== i && pl.team === d.team).length
+      const count = game.players.filter((pl, idx) => idx !== seat && pl.team === d.team).length
       check(count < 2, 'That team already has 2 players')
-      game.players[i].team = d.team
+      game.players[seat].team = d.team
     } else if (op === 'settings') {
       check(i === 0 && !game.state, 'Host only, before the game')
       applySettings(game, d)
-    } else if (op === 'kick') {
+    } else if (op === 'addBot') {
+      check(i === 0 && !game.state, 'Host only, before the game')
+      check(game.players.length < (game.maxPlayers || 6), 'Lobby is full')
+      const diff = d.difficulty || 'medium'
+      check(bot.BOT_DIFFICULTIES.includes(diff), 'Invalid bot difficulty')
+      const bName = addBotSeat(game, diff)
+      game.events.unshift(`${bName} (${bot.getProfile(diff).label}) added`)
+    } else if (op === 'fillBots') {
+      check(i === 0 && !game.state, 'Host only, before the game')
+      const maxP = game.maxPlayers || 6
+      check(game.players.length < maxP, 'Lobby is already full')
+      const diffs = bot.BOT_DIFFICULTIES
+      check(d.difficulty === undefined || d.difficulty === 'mixed' || diffs.includes(d.difficulty), 'Invalid bot difficulty')
+      let added = 0
+      while (game.players.length < maxP) {
+        const diff = d.difficulty === 'mixed'
+          ? diffs[added % diffs.length]
+          : (diffs.includes(d.difficulty) ? d.difficulty : 'medium')
+        addBotSeat(game, diff)
+        added++
+      }
+      game.events.unshift(`Filled ${added} open seat${added === 1 ? '' : 's'} with bots`)
+    } else if (op === 'setBotDifficulty') {
+      check(i === 0 && !game.state, 'Host only, before the game')
+      check(Number.isInteger(d.target) && game.players[d.target]?.isBot, 'Choose a bot seat')
+      check(bot.BOT_DIFFICULTIES.includes(d.difficulty), 'Invalid bot difficulty')
+      game.players[d.target].difficulty = d.difficulty
+    } else if (op === 'removeBot' || op === 'kick') {
       check(i === 0 && !game.state, 'Host only, before the game')
       check(Number.isInteger(d.target) && d.target > 0 && d.target < game.players.length, 'Choose another player to remove')
+      if (op === 'removeBot') check(game.players[d.target]?.isBot, 'Choose a bot seat')
       const oldKeys = game.keys.slice()
       const [removed] = game.players.splice(d.target, 1); game.keys.splice(d.target, 1)
       reindexLobby(game,oldKeys)
@@ -347,6 +476,7 @@ function play(d) {
     } else if (op === 'transferHost') {
       check(i === 0 && !game.state, 'Host only, before the game')
       check(Number.isInteger(d.target) && d.target > 0 && d.target < game.players.length, 'Choose another player')
+      check(!game.players[d.target]?.isBot, 'Cannot transfer host to a bot')
       const oldKeys = game.keys.slice()
       const p = game.players.splice(d.target, 1)[0], k = game.keys.splice(d.target, 1)[0]
       game.players.unshift(p); game.keys.unshift(k)
@@ -375,13 +505,8 @@ function play(d) {
         if (d.supplyRelay !== undefined) check(typeof d.supplyRelay === 'boolean', 'Invalid Supply Relay')
         game.environment = env
         if (d.soloTest && game.players.length < 3) {
-          let n = 1
-          while (game.players.length < 3) {
-            const pName = 'Test Seat ' + n++
-            game.keys.push(uid())
-            game.players.push({ name: pName, avatar: null, ready: true, diceColor: DICE_STYLES[game.players.length % DICE_STYLES.length], team: engine.TEAM_COLORS[Math.floor(game.players.length / 2) % 3], isTestSeat: true })
-          }
-          game.events.unshift('Started in solo test mode')
+          while (game.players.length < 3) addBotSeat(game, 'medium')
+          game.events.unshift('Started in solo test mode with bots')
         }
         const normalized = engine.normalizeRules(game.rules || {}, game.players.length)
         if (d.supplyRelay !== undefined) normalized.supplyRelay = d.supplyRelay
@@ -405,6 +530,7 @@ function play(d) {
   game.version++; game.time = Date.now()
   scheduleSave()
   for (const send of game.listeners || []) send()
+  if (game.state && op !== 'chat') scheduleBotStep(game)
   return snapshot(game, i, key)
 }
 
@@ -414,12 +540,13 @@ setInterval(() => {
   let changed = false
   for (const [key, g] of rooms) {
     const limit = g.state ? GAME_TTL_MS : LOBBY_IDLE_MS
-    if (now - g.time > limit) { rooms.delete(key); changed = true; continue }
+    if (now - g.time > limit) { clearTimeout(g._botTimer); rooms.delete(key); changed = true; continue }
     if (g.state?.bj?.status === 'playing' && g.turnEndsAt && now >= g.turnEndsAt) {
       try {
         engine.act(g.state, g.state.bj.player, { op: 'bjForfeit' })
         g.version++; g.time = now; changed = true
         for (const send of g.listeners || []) send()
+        scheduleBotStep(g)
       } catch {}
     }
   }
